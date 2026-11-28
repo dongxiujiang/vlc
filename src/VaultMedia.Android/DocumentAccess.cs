@@ -44,10 +44,14 @@ internal sealed class DocumentAccess(ContentResolver resolver)
     public async Task<MediaSource> WriteEncrypted(string path, Uri directory, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var output = DocumentsContract.CreateDocument(resolver, directory, "application/octet-stream", Path.GetFileName(path))
+        var name = AvailableDocumentName(directory, Path.GetFileName(path), token);
+        var output = DocumentsContract.CreateDocument(resolver, directory, "application/octet-stream", name)
             ?? throw new IOException("无法在所选目录创建加密文件，请选择可写的输出目录。");
         try
         {
+            // Check the actual provider name before copying a potentially large video.
+            if (!Describe(output).Name.EndsWith(".dx", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("输出文件名已被占用或被存储服务更改，请重试或选择其他目录。");
             using var input = File.OpenRead(path);
             using (var target = resolver.OpenOutputStream(output, "w") ?? throw new IOException("无法写入输出目录。"))
             {
@@ -61,6 +65,22 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             DocumentsContract.DeleteDocument(resolver, output);
             throw;
         }
+    }
+    private string AvailableDocumentName(Uri directory, string name, CancellationToken token)
+    {
+        var children = DocumentsContract.BuildChildDocumentsUriUsingTree(directory, DocumentsContract.GetDocumentId(directory)!)!;
+        using var cursor = resolver.Query(children, new[] { DocumentsContract.Document.ColumnDisplayName }, null, null, null)
+            ?? throw new IOException("无法读取输出目录。");
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (cursor.MoveToNext())
+        {
+            token.ThrowIfCancellationRequested();
+            if (cursor.GetString(0) is string child) names.Add(child);
+        }
+        string stem = Path.GetFileNameWithoutExtension(name), candidate = name;
+        for (int suffix = 1; names.Contains(candidate); suffix++)
+            candidate = $"{stem} ({suffix}).dx";
+        return candidate;
     }
     private (string Name, long Size) Describe(Uri uri)
     {
