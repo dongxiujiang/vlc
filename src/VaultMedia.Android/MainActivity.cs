@@ -405,6 +405,7 @@ public sealed partial class MainActivity : Activity
         using var op = new CancellationTokenSource(); _operation = op; CancelPreviews();
         try
         {
+            _videoGeometryKnown = false;
             _currentSource = source;
             _playingTitle.Text = _miniTitle.Text = source.DisplayName;
             ShowPlayer();
@@ -433,7 +434,11 @@ public sealed partial class MainActivity : Activity
             }
             if (_wasPlaying && !playing) _adapter.NotifyDataSetChanged();
             _wasPlaying = playing;
-            if (_playerExpanded) TickPlayer(playing);
+            if (_playerExpanded)
+            {
+                if (_operation is null) ReadVideoGeometry();
+                TickPlayer(playing);
+            }
             if (_playback.InputError is { } error) Error(error);
         }
         _handler.PostDelayed(Tick, 250);

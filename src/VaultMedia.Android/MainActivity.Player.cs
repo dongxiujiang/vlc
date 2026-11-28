@@ -7,6 +7,7 @@ using Android.Text;
 using Android.Views;
 using Android.Widget;
 using VaultMedia.Library;
+using LibVLCSharp.Shared;
 using VideoView = LibVLCSharp.Platforms.Android.VideoView;
 
 namespace VaultMedia.AndroidClient;
@@ -17,13 +18,56 @@ public sealed partial class MainActivity
     private TextView _seekHint = null!;
     private float _touchX, _touchY;
     private bool _horizontal, _vertical;
+    private FrameLayout _videoViewport = null!;
+    private int _renderWidth, _renderHeight;
+    private bool _videoGeometryKnown;
+
+    // Keep VLC's buffer geometry stable and let Android composite it at the fitted size.
+    // Resizing the decoder surface during rotation can leave the previous frame in a corner.
+    private void FitVideo()
+    {
+        if (_renderWidth <= 0 || _videoViewport.Width <= 0 || _videoViewport.Height <= 0) return;
+        float scale = Math.Min(_videoViewport.Width / (float)_renderWidth, _videoViewport.Height / (float)_renderHeight);
+        _video.ScaleX = _video.ScaleY = scale;
+    }
+
+    private void ReadVideoGeometry()
+    {
+        if (_videoGeometryKnown || _playback is null || !_playback.HasMedia) return;
+        uint width = 0, height = 0;
+        if (!_playback.Player.Size(0, ref width, ref height) || width == 0 || height == 0) return;
+        using var media = _playback.Player.Media;
+        var track = media?.Tracks.FirstOrDefault(t => t.TrackType == TrackType.Video);
+        double aspect = (double)width / height;
+        if (track is { TrackType: TrackType.Video } stream)
+        {
+            var video = stream.Data.Video;
+            if (video.Width > 0 && video.Height > 0)
+            {
+                aspect = (double)video.Width / video.Height;
+                if (video.SarNum > 0 && video.SarDen > 0) aspect *= (double)video.SarNum / video.SarDen;
+                if (video.Orientation is VideoOrientation.LeftTop or VideoOrientation.LeftBottom
+                    or VideoOrientation.RightTop or VideoOrientation.RightBottom) aspect = 1 / aspect;
+            }
+        }
+        // Bound the intermediate surface even for very large source videos.
+        int edge = (int)Math.Min(2560u, Math.Max(width, height));
+        _renderWidth = Math.Max(1, (int)Math.Round(edge * Math.Min(1, aspect)));
+        _renderHeight = Math.Max(1, (int)Math.Round(edge * Math.Min(1, 1 / aspect)));
+        _video.LayoutParameters = new FrameLayout.LayoutParams(_renderWidth, _renderHeight, GravityFlags.Center);
+        FitVideo();
+        _videoGeometryKnown = true;
+    }
 
     private void BuildPlayer()
     {
         _playerPane = new FrameLayout(this);
         _playerPane.SetBackgroundColor(Color.Black);
+        _videoViewport = new FrameLayout(this);
+        _playerPane.AddView(_videoViewport, new FrameLayout.LayoutParams(-1, -1));
         _video = new VideoView(this);
-        _playerPane.AddView(_video, new FrameLayout.LayoutParams(-1, -1));
+        _videoViewport.AddView(_video, new FrameLayout.LayoutParams(-1, -1, GravityFlags.Center));
+        _videoViewport.LayoutChange += (_, _) => FitVideo();
         var touch = new View(this) { Clickable = true, ContentDescription = "显示或隐藏播放控件" };
         touch.Click += (_, _) => SetControls(!_controlsVisible);
         touch.Touch += OnVideoTouch;
