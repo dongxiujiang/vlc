@@ -22,8 +22,14 @@ public static class BatchEncryptor
                 var report = new InlineProgress(p => progress?.Report(new(index + 1, inputs.Count, source.DisplayName, p.CompletedBytes, p.TotalBytes)));
                 try
                 {
+                    long size = source.Size;
+                    if (size < 0)
+                    {
+                        using var probe = source.Open();
+                        size = probe.CanSeek ? probe.Length : CountBytes(probe, cancellationToken);
+                    }
                     using var stream = source.Open();
-                    MediaEncryptor.EncryptStream(stream, source.Size, output, password.Span, options, report, cancellationToken);
+                    MediaEncryptor.EncryptStream(stream, size, output, password.Span, options, report, cancellationToken);
                     results.Add(new(source.Id, output, null));
                 }
                 catch (OperationCanceledException) { throw; }
@@ -32,6 +38,22 @@ public static class BatchEncryptor
             }
             return (IReadOnlyList<BatchItemResult>)results;
         }, cancellationToken);
+    }
+    private static long CountBytes(Stream input, CancellationToken token)
+    {
+        var buffer = new byte[65536];
+        long size = 0;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = input.Read(buffer, 0, buffer.Length);
+                if (count == 0) return size;
+                size = checked(size + count);
+            }
+        }
+        finally { Array.Clear(buffer); }
     }
     private static string AvailablePath(string directory, string name)
     {

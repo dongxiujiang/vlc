@@ -72,10 +72,12 @@ try
     await TestAsync("multi-select encryption, duplicate names and per-file failures", async () =>
     {
         var folder = Path.Combine(root, "batch"); var data = new byte[chunk];
-        var sources = new[] { new MediaSource("a", "clip.mp4", data.Length, () => new MemoryStream(data)), new MediaSource("b", "clip.mp4", data.Length, () => new MemoryStream(data)), new MediaSource("c", "../../bad.mp4", 8, () => new MemoryStream([1])), new MediaSource("d", "../safe.wav", 3, () => new MemoryStream([1, 2, 3])) };
+        var sources = new[] { new MediaSource("a", "clip.mp4", data.Length, () => new MemoryStream(data)), new MediaSource("b", "clip.mp4", -1, () => new ForwardOnly(data)), new MediaSource("c", "../../bad.mp4", 8, () => new MemoryStream([1])), new MediaSource("d", "../safe.wav", 3, () => new MemoryStream([1, 2, 3])) };
         var results = await BatchEncryptor.RunAsync(sources, folder, password.AsMemory(), options: new(chunk, 100000));
         Assert(results.Count == 4 && results.Count(r => r.Error is null) == 3, "batch did not continue after failure");
         Assert(results[0].OutputPath != results[1].OutputPath, "duplicate overwritten");
+        using var unknownLength = new EncryptedMediaStream(results[1].OutputPath!, password);
+        Assert(unknownLength.Length == data.Length, "unknown-length document was truncated");
         foreach (var r in results.Where(r => r.OutputPath is not null)) Assert(Path.GetFullPath(r.OutputPath!).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar), "output escaped folder");
         Assert(Directory.GetFiles(folder, "*.partial").Length == 0, "partial residue");
     });

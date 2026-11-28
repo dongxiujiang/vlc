@@ -3,6 +3,8 @@ namespace VaultMedia.Library;
 
 public sealed record MediaSource(string Id, string DisplayName, long Size, Func<Stream> Open)
 {
+    public bool IsEncrypted { get; init; } = true;
+    public string? ParentId { get; init; }
     public static MediaSource FromPath(string path)
     {
         var full = Path.GetFullPath(path); var info = new FileInfo(full);

@@ -6,10 +6,11 @@ namespace VaultMedia.Playback;
 public sealed class PlaybackController : IAsyncDisposable
 {
     private readonly LibVLC _vlc; private readonly SemaphoreSlim _gate = new(1);
-    private Media? _media; private EncryptedMediaInput? _input;
+    private Media? _media; private MediaInput? _input;
+    private Stream? _plainStream;
     public MediaPlayer Player { get; }
     public PlaybackPreferences Preferences { get; set; } = new();
-    public Exception? InputError => _input?.LastError;
+    public Exception? InputError => (_input as EncryptedMediaInput)?.LastError;
     public bool HasMedia => _media is not null;
     public PlaybackController(LibVLC engine) { _vlc = engine; Player = new(engine) { EnableHardwareDecoding = true }; }
 
@@ -18,10 +19,14 @@ public sealed class PlaybackController : IAsyncDisposable
         await _gate.WaitAsync(token);
         try
         {
-            var stream = await Task.Run(() => new EncryptedMediaStream(source.Open(), password.Span), token);
+            Stream stream = await Task.Run(() => source.IsEncrypted
+                ? new EncryptedMediaStream(source.Open(), password.Span)
+                : source.Open(), token);
             try { token.ThrowIfCancellationRequested(); await StopInside(); }
             catch { stream.Dispose(); throw; }
-            _input = new(stream); _media = new(_vlc, _input); _media.AddOption(":no-metadata-network-access");
+            if (stream is EncryptedMediaStream encrypted) _input = new EncryptedMediaInput(encrypted);
+            else { _plainStream = stream; _input = new StreamMediaInput(stream); }
+            _media = new(_vlc, _input); _media.AddOption(":no-metadata-network-access");
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void Playing(object? s, EventArgs e) => started.TrySetResult();
             void Error(object? s, EventArgs e) => started.TrySetException(new IOException("播放引擎无法解码该媒体。"));
@@ -49,8 +54,9 @@ public sealed class PlaybackController : IAsyncDisposable
     public async Task StopAsync() { await _gate.WaitAsync(); try { await StopInside(); } finally { _gate.Release(); } }
     private async Task StopInside()
     {
-        _input?.RequestStop(); await Task.Run(Player.Stop); Player.Media = null;
+        (_input as EncryptedMediaInput)?.RequestStop(); await Task.Run(Player.Stop); Player.Media = null;
         _media?.Dispose(); _media = null; _input?.Dispose(); _input = null;
+        _plainStream?.Dispose(); _plainStream = null;
     }
     public async ValueTask DisposeAsync() { await StopAsync(); Player.Dispose(); _gate.Dispose(); }
 }

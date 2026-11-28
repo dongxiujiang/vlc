@@ -1,0 +1,174 @@
+using Android.App;
+using Android.Content;
+using Android.Provider;
+using Android.Text;
+using Android.Widget;
+using VaultMedia.Core;
+using VaultMedia.Library;
+using Uri = Android.Net.Uri;
+using Path = System.IO.Path;
+
+namespace VaultMedia.AndroidClient;
+
+public sealed partial class MainActivity
+{
+    private readonly HashSet<string> _selected = [];
+    private bool _selecting;
+    private void SelectForEncryption()
+    {
+        if (_operation is not null) return;
+        if (!_selecting)
+        {
+            if (!_adapter.Items.Any(s => !s.IsEncrypted)) { Pick(PickOriginal); return; }
+            _selecting = true; _adapter.Selection = _selected; _adapter.NotifyDataSetChanged();
+            _status.Text = "勾选要加密的文件，再点下方确认。"; return;
+        }
+        var files = _adapter.Items.Where(s => !s.IsEncrypted && _selected.Contains(s.Id)).ToArray();
+        if (files.Length == 0) { _status.Text = "请至少选择一个普通媒体文件。"; return; }
+        EndSelection(); AskEncryptionPassword(files);
+    }
+
+    private void ToggleSelected(MediaSource file)
+    {
+        if (file.IsEncrypted) return;
+        if (!_selected.Remove(file.Id)) _selected.Add(file.Id);
+        _adapter.NotifyDataSetChanged();
+    }
+
+    private void EndSelection()
+    {
+        _selecting = false; _selected.Clear(); _adapter.Selection = null; _adapter.NotifyDataSetChanged();
+        _status.Text = "点按媒体播放，或点「多选加密」选择文件。";
+    }
+
+    private async Task UnlockCurrentSelection()
+    {
+        using var op = new CancellationTokenSource(); _operation = op;
+        try { await RevealEncrypted(op.Token); }
+        finally { _operation = null; }
+    }
+
+    private const int PickOutput = 104;
+    private MediaSource[] _choosingOutput = [];
+    private char[] _draftPassword = [];
+
+    private void ChooseOutput(MediaSource[] files)
+    {
+        _choosingOutput = files;
+        var intent = new Intent(Intent.ActionOpenDocumentTree);
+        intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
+        if (_preferences.LastFolder is { } folder)
+            intent.PutExtra(DocumentsContract.ExtraInitialUri, Uri.Parse(folder));
+        StartActivityForResult(intent, PickOutput);
+    }
+
+    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null)
+    {
+        if (files.Any(s => s.IsEncrypted)) { _status.Text = "请选择尚未加密的音视频文件。"; return; }
+        // A single-document grant cannot authorize writing to its siblings.
+        if (output is null && files.Any(s => s.ParentId is null))
+        {
+            _status.Text = "请选择保存加密副本的文件夹。";
+            ChooseOutput(files);
+            return;
+        }
+        var panel = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        panel.SetPadding(Dp(20), Dp(8), Dp(20), 0);
+        panel.AddView(Label(files.Length == 1 ? files[0].DisplayName : $"已选择 {files.Length} 个文件", 15));
+        string target = output is null ? "各文件所在目录" : DocumentsContract.GetDocumentId(output) ?? "所选文件夹";
+        panel.AddView(Label($"保存到：{target}，保留原文件。", 14));
+        var password = new EditText(this) { Hint = "设置文件密码（至少 8 个字符）", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword };
+        password.SetSingleLine(true); password.Text = new string(_draftPassword); Array.Clear(_draftPassword); _draftPassword = []; panel.AddView(password);
+        var dialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
+            .SetNegativeButton("取消", (_, _) => { })!
+            .SetNeutralButton("更改目录", (_, _) =>
+            {
+                Array.Clear(_draftPassword); _draftPassword = (password.Text ?? "").ToCharArray();
+                password.Text = ""; ChooseOutput(files);
+            })!
+            .SetPositiveButton("确认加密", async (_, _) =>
+            {
+                var secret = (password.Text ?? "").ToCharArray();
+                password.Text = "";
+                try { await EncryptFiles(files, output, secret); }
+                catch (OperationCanceledException) { _status.Text = "已取消，已完成的文件已保留。"; }
+                catch (Exception error) { Error(error); }
+                finally { Array.Clear(secret); }
+            })!.Create()!;
+        dialog.Show();
+        var confirm = dialog.GetButton((int)DialogButtonType.Positive)!;
+        confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
+        password.TextChanged += (_, _) => confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
+    }
+
+    private async Task EncryptFiles(MediaSource[] files, Uri? output, char[] secret)
+    {
+        if (_operation is not null) return;
+        using var op = new CancellationTokenSource(); _operation = op;
+        CancelPreviews(); _import.Enabled = false; _progress.Visibility = Android.Views.ViewStates.Visible;
+        var staging = new DirectoryInfo(Path.Combine(CacheDir!.AbsolutePath, "encrypt-" + Guid.NewGuid().ToString("N")));
+        int done = 0, failed = 0;
+        string? firstError = null;
+        try
+        {
+            staging.Create();
+            foreach (var file in files)
+            {
+                op.Token.ThrowIfCancellationRequested();
+                _status.Text = $"正在加密 {done + failed + 1}/{files.Length}：{file.DisplayName}";
+                var progress = new Progress<BatchProgress>(p =>
+                {
+                    if (!_destroyed && _operation == op) _progress.Progress = p.TotalBytes <= 0 ? 0 : (int)(100.0 * p.CompletedBytes / p.TotalBytes);
+                });
+                string? temporary = null;
+                try
+                {
+                    var result = (await BatchEncryptor.RunAsync([file], staging.FullName, secret, progress, op.Token))[0];
+                    temporary = result.OutputPath ?? throw new IOException(result.Error);
+                    var dest = output ?? Uri.Parse(file.ParentId!)!;
+                    var saved = await Task.Run(() => _documents.WriteEncrypted(temporary, dest, op.Token), op.Token);
+                    _encryptedFiles[saved.Id] = saved; done++;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or Java.Lang.SecurityException
+                    or Java.IO.IOException or ArgumentException)
+                {
+                    failed++; firstError ??= $"{file.DisplayName}：{e.Message}";
+                }
+                finally { if (temporary is not null) File.Delete(temporary); }
+            }
+            _passwordRow.Visibility = Android.Views.ViewStates.Visible;
+            _status.Text = $"已保存 {done} 份加密副本。" + (failed == 0 ? "输入刚设置的密码并点解锁，即可预览。" : $"{failed} 项失败。{firstError}");
+        }
+        finally
+        {
+            _operation = null; if (staging.Exists) staging.Delete();
+            if (!_destroyed) { _progress.Visibility = Android.Views.ViewStates.Gone; _import.Enabled = true; }
+        }
+    }
+
+    private async Task RevealEncrypted(CancellationToken token)
+    {
+        var files = _encryptedFiles.Values.ToArray();
+        var secret = _password;
+        var matches = await Task.Run(() =>
+        {
+            var verified = new List<MediaSource>();
+            foreach (var file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    using var stream = new EncryptedMediaStream(file.Open(), secret);
+                    // Opening the stream authenticates the file header with this password.
+                    verified.Add(file);
+                }
+                catch (Exception e) when (e is IOException or ArgumentException or InvalidDataException or UnauthorizedAccessException
+                    or System.Security.Cryptography.CryptographicException or Java.Lang.SecurityException) { }
+            }
+            return verified;
+        }, token);
+        token.ThrowIfCancellationRequested();
+        _adapter.Items.RemoveAll(s => s.IsEncrypted); _adapter.Items.AddRange(matches); _adapter.NotifyDataSetChanged();
+        _status.Text = $"已解锁 {matches.Count}/{files.Length} 个加密文件。" + (matches.Count < files.Length ? "其余文件密码不同、已损坏或无法读取。" : "");
+    }
+}
