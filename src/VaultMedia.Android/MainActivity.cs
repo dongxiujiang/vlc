@@ -186,7 +186,14 @@ public sealed partial class MainActivity : Activity
     }
     public override void OnBackPressed()
     {
-        if (_selecting) EndSelection();
+        if (_encryptingBatch)
+        {
+            var batch = _operation;
+            new AlertDialog.Builder(this)!.SetMessage("批量加密正在进行，要取消剩余文件吗？已完成的密文会保留。")!
+                .SetNegativeButton("继续处理", (_, _) => { })!
+                .SetPositiveButton("取消剩余文件", (_, _) => { if (_operation == batch) _operation?.Cancel(); })!.Show();
+        }
+        else if (_selecting) EndSelection();
         else if (_playerExpanded) ShowLibrary();
         else if (OperatingSystem.IsAndroidVersionAtLeast(33)) FinishAfterTransition();
         else base.OnBackPressed();
@@ -432,6 +439,10 @@ public sealed partial class MainActivity : Activity
         {
             if (_currentSource?.Id != source.Id) _knownLength = 0;
             CancelScrub();
+            _pendingSeekProgress = null;
+            _seekReadyDeadline = SystemClock.UptimeMillis() + 15000;
+            _seek.Enabled = true;
+            _seek.Progress = 0;
             _videoGeometryKnown = false;
             _currentSource = source;
             _playingTitle.Text = _miniTitle.Text = source.DisplayName;
@@ -457,6 +468,7 @@ public sealed partial class MainActivity : Activity
     {
         if (_destroyed) return;
         _openingPlayback?.Cancel();
+        _pendingSeekProgress = null;
         _currentSource = null;
         _knownLength = 0;
         ShowLibrary();
@@ -474,6 +486,7 @@ public sealed partial class MainActivity : Activity
         if (_playback is not null)
         {
             var playing = _playback.Player.IsPlaying;
+            ApplyPendingSeek();
             if (_wasPlaying != playing)
             {
                 _playToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Color.White, Dp(22)));

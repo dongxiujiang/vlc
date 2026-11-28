@@ -22,12 +22,7 @@ public static class BatchEncryptor
                 var report = new InlineProgress(p => progress?.Report(new(index + 1, inputs.Count, source.DisplayName, p.CompletedBytes, p.TotalBytes)));
                 try
                 {
-                    long size = source.Size;
-                    if (size < 0)
-                    {
-                        using var probe = source.Open();
-                        size = probe.CanSeek ? probe.Length : CountBytes(probe, cancellationToken);
-                    }
+                    long size = GetSourceLength(source, cancellationToken);
                     using var stream = source.Open();
                     MediaEncryptor.EncryptStream(stream, size, output, password.Span, options, report, cancellationToken);
                     results.Add(new(source.Id, output, null));
@@ -40,7 +35,7 @@ public static class BatchEncryptor
         }, cancellationToken);
     }
     public static void VerifyAndDeleteOriginal(MediaSource original, MediaSource saved, ReadOnlySpan<char> secret,
-        Action<MediaSource> delete, CancellationToken token)
+        Action<MediaSource> delete, CancellationToken token, IProgress<EncryptionProgress>? progress = null)
     {
         if (original.IsEncrypted || !saved.IsEncrypted || original.Id == saved.Id)
             throw new IOException("无法确认源文件身份。");
@@ -49,16 +44,23 @@ public static class BatchEncryptor
         using (var decoded = new EncryptedMediaStream(saved.Open(), secret))
         using (var source = original.Open())
         {
-            var actual = new byte[65536]; var expected = new byte[65536];
+            const int verificationBufferSize = 256 * 1024;
+            var actual = new byte[verificationBufferSize]; var expected = new byte[verificationBufferSize];
             try
             {
                 int count;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
                 while ((count = decoded.Read(actual)) != 0)
                 {
                     token.ThrowIfCancellationRequested();
                     if (source.ReadAtLeast(expected.AsSpan(0, count), count, false) != count ||
                         !actual.AsSpan(0, count).SequenceEqual(expected.AsSpan(0, count)))
                         throw new IOException("副本与当前源文件内容不同，已保留源文件。");
+                    if (progress is not null && timer.ElapsedMilliseconds >= 200)
+                    {
+                        progress.Report(new(decoded.Position, decoded.Length));
+                        timer.Restart();
+                    }
                 }
                 if (source.ReadByte() != -1) throw new IOException("源文件已变化，已保留源文件。");
             }
@@ -68,8 +70,11 @@ public static class BatchEncryptor
         delete(original);
     }
 
-    private static long CountBytes(Stream input, CancellationToken token)
+    public static long GetSourceLength(MediaSource source, CancellationToken token)
     {
+        if (source.Size >= 0) return source.Size;
+        using var input = source.Open();
+        if (input.CanSeek) return input.Length;
         var buffer = new byte[65536];
         long size = 0;
         try
@@ -84,12 +89,18 @@ public static class BatchEncryptor
         }
         finally { Array.Clear(buffer); }
     }
-    private static string AvailablePath(string directory, string name)
+    public static string EncryptedName(string name)
     {
         var cleaned = new string(name.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c).ToArray()).Trim().Trim('.');
         cleaned = Path.GetFileNameWithoutExtension(cleaned).TrimEnd(' ', '.');
         if (cleaned.Length == 0) cleaned = "media";
         if (cleaned.Length > 160) cleaned = cleaned[..160];
+        return cleaned + ".dx";
+    }
+
+    private static string AvailablePath(string directory, string name)
+    {
+        string cleaned = Path.GetFileNameWithoutExtension(EncryptedName(name));
         for (int i = 0; ; i++)
         {
             var candidate = Path.Combine(directory, cleaned + (i == 0 ? "" : $" ({i})") + ".dx");

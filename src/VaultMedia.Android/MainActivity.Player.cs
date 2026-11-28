@@ -16,6 +16,8 @@ public sealed partial class MainActivity
 {
     private long _hideAt, _swipeStart, _knownLength;
     private long? _restartTarget;
+    private int? _pendingSeekProgress;
+    private long _seekReadyDeadline;
     private TextView _seekHint = null!;
     private float _touchX, _touchY;
     private bool _horizontal, _vertical;
@@ -83,9 +85,23 @@ public sealed partial class MainActivity
     private long MediaLength => _playback?.Player.Length is > 0 and var duration ? duration : _knownLength;
     private bool CanSeek => MediaLength > 0 && (_restartTarget.HasValue || AtEnd || _playback?.Player.IsSeekable == true);
 
+    private void ApplyPendingSeek()
+    {
+        if (_pendingSeekProgress is not int progress || _operation is not null || _currentSource is null || _playback is null) return;
+        var player = _playback.Player;
+        if (CanSeek && (AtEnd || player.Time > 0 || player.State == VLCState.Paused))
+        {
+            _pendingSeekProgress = null;
+            SeekTo((long)(MediaLength * (progress / 1000d)));
+        }
+        else if (SystemClock.UptimeMillis() > _seekReadyDeadline)
+            _pendingSeekProgress = null;
+    }
+
     private void SeekTo(long target)
     {
         if (_currentSource is null || MediaLength <= 0) return;
+        _pendingSeekProgress = null;
         target = Math.Clamp(target, 0, MediaLength - 1);
         if (_restartTarget.HasValue && _operation is not null) { _restartTarget = target; return; }
         if (!CanSeek || _operation is not null) return;
@@ -179,7 +195,9 @@ public sealed partial class MainActivity
         };
         _seek.StopTrackingTouch += (_, _) =>
         {
-            SeekTo((long)(MediaLength * (_seek.Progress / 1000d)));
+            _pendingSeekProgress = _seek.Progress;
+            _seekReadyDeadline = SystemClock.UptimeMillis() + 15000;
+            ApplyPendingSeek();
             _dragging = false; SetControls(true);
         };
         bottom.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(26)));
@@ -238,7 +256,13 @@ public sealed partial class MainActivity
             _elapsed.Text = Format(target);
             return;
         }
-        _seek.Enabled = CanSeek;
+        _seek.Enabled = CanSeek || _openingPlayback is not null ||
+            (player.Time <= 0 && SystemClock.UptimeMillis() < _seekReadyDeadline);
+        if (_pendingSeekProgress is int requested)
+        {
+            _seek.Progress = requested;
+            return;
+        }
         int position = AtEnd ? 1000 : Math.Clamp((int)(player.Position * 1000), 0, 1000);
         if (_seek.Progress != position) _seek.Progress = position;
         var elapsed = Format(AtEnd ? MediaLength : player.Time); var duration = Format(MediaLength);

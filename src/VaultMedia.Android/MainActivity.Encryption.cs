@@ -6,7 +6,7 @@ using Android.Widget;
 using VaultMedia.Core;
 using VaultMedia.Library;
 using Uri = Android.Net.Uri;
-using Path = System.IO.Path;
+using Android.Views;
 
 namespace VaultMedia.AndroidClient;
 
@@ -14,6 +14,7 @@ public sealed partial class MainActivity
 {
     private readonly HashSet<string> _selected = [];
     private bool _selecting;
+    private bool _encryptingBatch;
     private void SelectForEncryption()
     {
         if (_operation is not null) return;
@@ -87,6 +88,11 @@ public sealed partial class MainActivity
         panel.AddView(Label(files.Length == 1 ? files[0].DisplayName : $"已选择 {files.Length} 个文件", 15));
         string target = output is null ? "各文件所在目录" : DocumentsContract.GetDocumentId(output) ?? "所选文件夹";
         panel.AddView(Label($"保存到：{target}", 14));
+        if (files.All(file => file.Size >= 0))
+        {
+            long bytes = files.Sum(file => MediaEncryptor.GetEncryptedLength(file.Size));
+            panel.AddView(Label($"预计生成 {bytes / 1073741824d:F2} GiB 密文。保留源文件时需预留这部分空间。", 13));
+        }
         var remove = new CheckBox(this) { Text = "加密成功后删除源文件", Checked = deleteOriginal };
         panel.AddView(remove);
         if (!usePassword && ActiveBinding is { } binding)
@@ -140,35 +146,56 @@ public sealed partial class MainActivity
     private async Task EncryptFiles(MediaSource[] files, Uri? output, char[] secret, bool deleteOriginal)
     {
         if (_operation is not null) return;
+        if (!deleteOriginal && files.All(f => f.Size >= 0))
+        {
+            var directories = files.Select(f => (output ?? Uri.Parse(f.ParentId!)!).ToString()).Distinct().ToArray();
+            long? available = null;
+            foreach (var directory in directories)
+            {
+                available = DocumentAccess.AvailableBytes(Uri.Parse(directory)!);
+                if (available is null) break;
+            }
+            long required = files.Sum(f => MediaEncryptor.GetEncryptedLength(f.Size));
+            if (available < required)
+            {
+                _status.Text = $"空间不足，整批需要 {required / 1073741824d:F2} GiB，可用 {available / 1073741824d:F2} GiB。请选择其他目录或减少文件数。";
+                return;
+            }
+        }
         using var op = new CancellationTokenSource(); _operation = op;
+        _encryptingBatch = true;
         CancelPreviews(); _import.Enabled = false; _progress.Visibility = Android.Views.ViewStates.Visible;
-        var staging = new DirectoryInfo(Path.Combine(CacheDir!.AbsolutePath, "encrypt-" + Guid.NewGuid().ToString("N")));
-        int done = 0, failed = 0, deleted = 0;
+        Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
+        int done = 0, attempted = 0, failed = 0, deleted = 0;
         string? firstError = null;
         try
         {
-            staging.Create();
+            _progress.Progress = 0;
             for (int filesIndex = 0; filesIndex < files.Length; filesIndex++)
             {
                 var file = files[filesIndex];
                 op.Token.ThrowIfCancellationRequested();
                 _status.Text = $"正在加密 {filesIndex + 1}/{files.Length}：{file.DisplayName}";
-                var progress = new Progress<BatchProgress>(p =>
+                int number = attempted = filesIndex + 1;
+                bool verifying = false;
+                var progress = new Progress<EncryptionProgress>(p =>
                 {
-                    if (!_destroyed && _operation == op) _progress.Progress = p.TotalBytes <= 0 ? 0 : (int)(100.0 * p.CompletedBytes / p.TotalBytes);
+                    if (_destroyed || _operation != op || number != filesIndex + 1) return;
+                    int percent = p.TotalBytes == 0 ? 100 : (int)(100d * p.CompletedBytes / p.TotalBytes);
+                    _progress.Progress = percent;
+                    _status.Text = $"{(verifying ? "正在校验" : "正在加密")} {number}/{files.Length} · {percent}% · {file.DisplayName}";
                 });
-                string? temporary = null;
                 try
                 {
-                    var result = (await BatchEncryptor.RunAsync([file], staging.FullName, secret, progress, op.Token))[0];
-                    temporary = result.OutputPath ?? throw new IOException(result.Error);
                     var dest = output ?? Uri.Parse(file.ParentId!)!;
-                    var saved = await Task.Run(() => _documents.WriteEncrypted(temporary, dest, op.Token), op.Token);
+                    var saved = await Task.Run(() => _documents.WriteEncrypted(file, dest, secret, progress, op.Token), op.Token);
                     _encryptedFiles[saved.Id] = saved; done++;
                     if (deleteOriginal)
                     {
+                        verifying = true;
+                        _progress.Progress = 0;
                         _status.Text = $"正在校验加密副本：{file.DisplayName}";
-                        await Task.Run(() => BatchEncryptor.VerifyAndDeleteOriginal(file, saved, secret, _documents.DeleteOriginal, op.Token), op.Token);
+                        await Task.Run(() => BatchEncryptor.VerifyAndDeleteOriginal(file, saved, secret, _documents.DeleteOriginal, op.Token, progress), op.Token);
                         deleted++;
                         _adapter.Items.RemoveAll(item => item.Id == file.Id);
                         _adapter.NotifyDataSetChanged();
@@ -179,16 +206,27 @@ public sealed partial class MainActivity
                     or Java.IO.IOException or ArgumentException or System.Security.Cryptography.CryptographicException or Java.Lang.RuntimeException or InvalidDataException)
                 {
                     failed++; firstError ??= $"{file.DisplayName}：{e.Message}";
+                    if (e is IOException or Java.IO.IOException) break;
                 }
-                finally { if (temporary is not null) File.Delete(temporary); }
             }
             _passwordRow.Visibility = Android.Views.ViewStates.Visible;
-            _status.Text = $"已保存 {done} 份加密副本。" + (deleteOriginal ? $"已删除 {deleted} 个源文件。" : "") + (failed == 0 ? "点解锁即可预览。" : $"{failed} 项失败。{firstError}");
+            _status.Text = $"共 {files.Length} 项，已保存 {done} 份加密副本。" + (deleteOriginal ? $"已删除 {deleted} 个源文件。" : "") + (failed == 0 ? "点解锁即可预览。" : $"{failed} 项失败，{files.Length - attempted} 项未处理。{firstError}");
+        }
+        catch (OperationCanceledException) when (op.IsCancellationRequested)
+        {
+            if (!_destroyed) _status.Text = $"已取消。已保存 {done}/{files.Length} 份密文，已删除 {deleted} 个校验通过的源文件。";
         }
         finally
         {
-            _operation = null; if (staging.Exists) staging.Delete();
-            if (!_destroyed) { _progress.Visibility = Android.Views.ViewStates.Gone; _import.Enabled = true; }
+            _operation = null;
+            _encryptingBatch = false;
+            if (!_destroyed)
+            {
+                Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
+                if (_encryptedFiles.Count > 0) _passwordRow.Visibility = ViewStates.Visible;
+                _progress.Visibility = Android.Views.ViewStates.Gone;
+                _import.Enabled = true;
+            }
         }
     }
 
@@ -196,6 +234,11 @@ public sealed partial class MainActivity
     {
         var files = _encryptedFiles.Values.ToArray();
         var secret = _password;
+        var progress = new Progress<int>(n =>
+        {
+            if (!_destroyed && !token.IsCancellationRequested && ReferenceEquals(_password, secret) && _operation is not null)
+                _status.Text = $"正在解锁 {n}/{files.Length} 个加密文件…";
+        });
         var (matches, authFailed, invalid, unreadable) = await Task.Run(() =>
         {
             var verified = new List<MediaSource>();
@@ -203,10 +246,11 @@ public sealed partial class MainActivity
             foreach (var file in files)
             {
                 token.ThrowIfCancellationRequested();
+                ((IProgress<int>)progress).Report(verified.Count + auth + format + read + 1);
                 try
                 {
-                    using var stream = new EncryptedMediaStream(file.Open(), secret);
-                    // Opening the stream authenticates the file header with this password.
+                    using var stream = file.Open();
+                    EncryptedMediaStream.AuthenticateHeader(stream, secret);
                     verified.Add(file);
                 }
                 catch (System.Security.Cryptography.CryptographicException) { auth++; }

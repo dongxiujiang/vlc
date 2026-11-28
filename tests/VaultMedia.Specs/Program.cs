@@ -7,6 +7,11 @@ var root = Path.Combine(Path.GetTempPath(), "vaultmedia-v02-" + Guid.NewGuid().T
 const string password = "测试密码-Windows-Android-2026"; const int chunk = 65536; int passed = 0, failed = 0;
 try
 {
+    if (args.Contains("--large-batch"))
+    {
+        await LargeBatch.Run(root);
+        return 0;
+    }
     foreach (var length in new[] { 0, 1, chunk - 1, chunk, chunk + 1, chunk * 5 + 67 })
         await Test($"round trip / random / cross-block reads: {length}", () =>
         {
@@ -25,6 +30,33 @@ try
             }
             Assert(before.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "playback modified ciphertext");
         });
+    await Test("folder unlock authenticates only the header and checks the container length", () =>
+    {
+        string path = Encrypt(new byte[chunk + 17]);
+        using var input = File.OpenRead(path);
+        EncryptedMediaStream.AuthenticateHeader(input, password);
+        Assert(input.Position == 128 && input.CanRead, "unexpected payload read or closed stream");
+        Throws<CryptographicException>(() => EncryptedMediaStream.AuthenticateHeader(input, "wrong-password"));
+        byte[] data = File.ReadAllBytes(path);
+        using var truncated = new MemoryStream(data, 0, data.Length - 1);
+        Throws<InvalidDataException>(() => EncryptedMediaStream.AuthenticateHeader(truncated, password));
+    });
+    await Test("direct output propagates cancellation and a full destination without changing the source", () =>
+    {
+        var data = new byte[chunk * 3 + 1];
+        new Random(39).NextBytes(data);
+        var digest = SHA256.HashData(data);
+        using var input = new MemoryStream(data);
+        using var cancel = new CancellationTokenSource();
+        using var interrupted = new CheckedOutput(() => cancel.Cancel());
+        Throws<OperationCanceledException>(() => MediaEncryptor.EncryptTo(input, data.Length, interrupted,
+            password, new(chunk, 100000), cancellationToken: cancel.Token));
+        input.Position = 0;
+        using var full = new CheckedOutput(() => throw new IOException("Destination full"));
+        Throws<IOException>(() => MediaEncryptor.EncryptTo(input, data.Length, full, password, new(chunk, 100000)));
+        Assert(interrupted.Length < MediaEncryptor.GetEncryptedLength(data.Length, chunk) &&
+            digest.SequenceEqual(SHA256.HashData(data)), "failure modified source or completed output");
+    });
     await Test("renaming a legacy header to dx does not enable playback", () =>
     {
         var path = Encrypt([1, 2, 3]);
@@ -163,3 +195,11 @@ static void Assert(bool value, string message) { if (!value) throw new Exception
 static void Throws<T>(Action body) where T : Exception { try { body(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 sealed class ForwardOnly(byte[] data) : MemoryStream(data) { public override bool CanSeek => false; }
 sealed class InlineProgress(Action<BatchProgress> callback) : IProgress<BatchProgress> { public void Report(BatchProgress p) => callback(p); }
+sealed class CheckedOutput(Action onBlock) : MemoryStream
+{
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        if (Position > 0) onBlock();
+        base.Write(buffer, offset, count);
+    }
+}

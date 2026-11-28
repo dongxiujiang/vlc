@@ -14,9 +14,7 @@ public sealed class EncryptedMediaStream : Stream
         _source = source; _leaveOpen = leaveOpen; byte[]? key = null, plain = null, cipher = null; AesGcm? aes = null;
         try
         {
-            if (!source.CanRead || !source.CanSeek) throw new ArgumentException("需要可定位读取的密文流。");
-            source.Position = 0; var header = new byte[128]; source.ReadExactly(header);
-            var opened = ContainerFormat.Open(header, source.Length, password); key = opened.Key; _length = opened.Length; _chunk = opened.Chunk;
+            var opened = OpenHeader(source, password, out var header); key = opened.Key; _length = opened.Length; _chunk = opened.Chunk;
             _hash = SHA256.HashData(header); aes = new AesGcm(key, 16);
             plain = ArrayPool<byte>.Shared.Rent(_chunk); cipher = ArrayPool<byte>.Shared.Rent(_chunk + 16);
             _aes = aes; _plain = plain; _cipher = cipher;
@@ -28,6 +26,21 @@ public sealed class EncryptedMediaStream : Stream
         }
         finally { if (key is not null) CryptographicOperations.ZeroMemory(key); }
     }
+    private static (long Length, int Chunk, byte[] Key) OpenHeader(Stream source, ReadOnlySpan<char> password, out byte[] header)
+    {
+        if (!source.CanRead || !source.CanSeek) throw new ArgumentException("需要可定位读取的密文流。");
+        source.Position = 0;
+        header = new byte[ContainerFormat.HeaderSize];
+        source.ReadExactly(header);
+        return ContainerFormat.Open(header, source.Length, password);
+    }
+
+    public static void AuthenticateHeader(Stream source, ReadOnlySpan<char> password)
+    {
+        var opened = OpenHeader(source, password, out _);
+        CryptographicOperations.ZeroMemory(opened.Key);
+    }
+
     public int BufferCapacityBytes => _plain.Length + _cipher.Length;
     public int ChunkSize => _chunk;
     public long BlocksDecrypted => Interlocked.Read(ref _blocks);

@@ -2,6 +2,7 @@ using Android.Content;
 using Android.Provider;
 using Microsoft.Win32.SafeHandles;
 using VaultMedia.Library;
+using VaultMedia.Core;
 using Uri = Android.Net.Uri;
 namespace VaultMedia.AndroidClient;
 
@@ -41,28 +42,65 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             }
         }
     }
-    public async Task<MediaSource> WriteEncrypted(string path, Uri directory, CancellationToken token)
+    public static long? AvailableBytes(Uri directory)
+    {
+        // Only the primary local volume can be mapped reliably from a tree URI.
+        if (directory.Authority != "com.android.externalstorage.documents" ||
+            DocumentsContract.GetDocumentId(directory)?.StartsWith("primary:", StringComparison.OrdinalIgnoreCase) != true)
+            return null;
+        if (Android.OS.Environment.ExternalStorageDirectory?.AbsolutePath is not string path) return null;
+        using var stats = new Android.OS.StatFs(path);
+        return stats.AvailableBytes;
+    }
+
+    public MediaSource WriteEncrypted(MediaSource file, Uri directory, char[] password, IProgress<EncryptionProgress> progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var name = AvailableDocumentName(directory, Path.GetFileName(path), token);
-        var output = DocumentsContract.CreateDocument(resolver, directory, "application/octet-stream", name)
-            ?? throw new IOException("无法在所选目录创建加密文件，请选择可写的输出目录。");
+        long length = BatchEncryptor.GetSourceLength(file, token);
+        long required = MediaEncryptor.GetEncryptedLength(length);
+        if (AvailableBytes(directory) is long free && free < required)
+            throw new IOException($"目标空间不足，本文件需要 {required / 1073741824d:F2} GiB，可用 {free / 1073741824d:F2} GiB。");
+        var name = AvailableDocumentName(directory, BatchEncryptor.EncryptedName(file.DisplayName), token);
+        Uri Create(string displayName) => DocumentsContract.CreateDocument(resolver, directory, "application/octet-stream", displayName)
+            ?? throw new IOException("无法在所选目录创建加密文件。");
+        var output = Create($"vaultmedia-{Guid.NewGuid():N}.partial");
         try
         {
-            // Check the actual provider name before copying a potentially large video.
-            if (!Describe(output).Name.EndsWith(".dx", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("输出文件名已被占用或被存储服务更改，请重试或选择其他目录。");
-            using var input = File.OpenRead(path);
-            using (var target = resolver.OpenOutputStream(output, "w") ?? throw new IOException("无法写入输出目录。"))
+            using var info = resolver.Query(output, new[] { DocumentsContract.Document.ColumnFlags }, null, null, null);
+            bool canRename = info?.MoveToFirst() == true && (info.GetLong(0) & (long)DocumentContractFlags.SupportsRename) != 0;
+            if (!canRename)
             {
-                await input.CopyToAsync(target, 1048576, token);
-                await target.FlushAsync(token);
+                if (!DocumentsContract.DeleteDocument(resolver, output)) throw new IOException("无法清理输出目录中的临时文件。");
+                output = Create(name);
+                if (!Describe(output).Name.EndsWith(".dx", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("目标目录无法创建 .dx 文件。");
             }
-            return Media(output) with { ParentId = directory.ToString() };
+            using (var input = file.Open())
+            {
+                if (output.Authority == "com.android.externalstorage.documents")
+                {
+                    using var parcel = resolver.OpenFileDescriptor(output, "w") ?? throw new IOException("无法写入输出目录。");
+                    using var target = OpenFileStream(parcel.FileDescriptor!, FileAccess.Write);
+                    MediaEncryptor.EncryptTo(input, length, target, password, progress: progress, cancellationToken: token);
+                }
+                else
+                {
+                    using var target = resolver.OpenOutputStream(output, "w") ?? throw new IOException("无法写入输出目录。");
+                    MediaEncryptor.EncryptTo(input, length, target, password, progress: progress, cancellationToken: token);
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            using (var written = OpenDocument(output, true))
+                if (written.Length != required) throw new IOException("写入的密文长度异常，源文件已保留。");
+            if (canRename)
+                output = DocumentsContract.RenameDocument(resolver, output, name) ?? throw new IOException("密文已写入，但未能完成命名。");
+            var saved = Media(output);
+            if (!saved.IsEncrypted) throw new IOException("目标目录未保留 .dx 后缀。");
+            return saved with { ParentId = directory.ToString() };
         }
         catch
         {
-            DocumentsContract.DeleteDocument(resolver, output);
+            if (!DocumentsContract.DeleteDocument(resolver, output)) throw new IOException("未能清理未完成的输出，源文件已保留。");
             throw;
         }
     }
@@ -102,14 +140,15 @@ internal sealed class DocumentAccess(ContentResolver resolver)
         if (asset.StartOffset != 0 || (asset.DeclaredLength >= 0 && asset.DeclaredLength != asset.ParcelFileDescriptor?.StatSize))
             return !encrypted ? resolver.OpenInputStream(uri) ?? throw new IOException("无法打开媒体流。")
                 : throw new IOException("请将密文复制到本机文件夹后重新选择。");
-        using var descriptor = Android.OS.ParcelFileDescriptor.Dup(asset.FileDescriptor!)!;
+        var file = OpenFileStream(asset.FileDescriptor!, FileAccess.Read);
+        if (file.CanSeek || !encrypted) return file;
+        file.Dispose(); throw new IOException("此来源不能随机读取，请将密文复制到本机文件夹后重新选择。");
+    }
+    private static FileStream OpenFileStream(Java.IO.FileDescriptor fd, FileAccess access)
+    {
+        using var descriptor = Android.OS.ParcelFileDescriptor.Dup(fd)!;
         var handle = new SafeFileHandle((nint)descriptor.DetachFd(), ownsHandle: true);
-        try
-        {
-            var file = new FileStream(handle, FileAccess.Read, 1, false);
-            if (file.CanSeek || !encrypted) return file;
-            file.Dispose(); throw new IOException("此来源不能随机读取，请将密文复制到本机文件夹后重新选择。");
-        }
+        try { return new FileStream(handle, access, 1, false); }
         catch { handle.Dispose(); throw; }
     }
 }
