@@ -12,7 +12,7 @@ try
 {
     LibVLCSharp.Shared.Core.Initialize(!OperatingSystem.IsLinux() && args.Length > 1 ? args[1] : null);
     using var engine = new LibVLC("--vout=dummy", "--aout=dummy", "--no-osd", "--no-video-title-show", "--no-metadata-network-access");
-    var encrypted = Path.Combine(root, "test.vmedia"); MediaEncryptor.EncryptFile(args[0], encrypted, password);
+    var encrypted = Path.Combine(root, "test.dx"); MediaEncryptor.EncryptFile(args[0], encrypted, password);
     var source = MediaSource.FromPath(encrypted); var hash = SHA256.HashData(File.ReadAllBytes(encrypted));
     await Test("native VLC plays encrypted H.264/AAC and applies playback rate", async () =>
     {

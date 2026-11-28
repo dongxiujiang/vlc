@@ -58,11 +58,12 @@ public static class BatchEncryptor
     private static string AvailablePath(string directory, string name)
     {
         var cleaned = new string(name.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c).ToArray()).Trim().Trim('.');
+        cleaned = Path.GetFileNameWithoutExtension(cleaned).TrimEnd(' ', '.');
         if (cleaned.Length == 0) cleaned = "media";
         if (cleaned.Length > 160) cleaned = cleaned[..160];
         for (int i = 0; ; i++)
         {
-            var candidate = Path.Combine(directory, cleaned + (i == 0 ? "" : $" ({i})") + ".vmedia");
+            var candidate = Path.Combine(directory, cleaned + (i == 0 ? "" : $" ({i})") + ".dx");
             if (!File.Exists(candidate)) return candidate;
         }
     }

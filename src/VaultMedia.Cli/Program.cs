@@ -4,7 +4,7 @@ using VaultMedia.Core;
 
 if (args.Length == 0 || args[0] is "help" or "--help")
 {
-    Console.WriteLine("VaultMedia\n  encrypt <input> <output.vmedia>\n  verify <input.vmedia>\n  benchmark [size-MiB=256] [chunk-KiB=1024]\nPasswords are prompted and never accepted as command-line arguments.");
+    Console.WriteLine("VaultMedia\n  encrypt <input> <output.dx>\n  verify <input.dx>\n  benchmark [size-MiB=256] [chunk-KiB=1024]\nPasswords are prompted and never accepted as command-line arguments.");
     return 0;
 }
 try
@@ -68,7 +68,7 @@ static class Benchmark
         var directory = Path.Combine(Path.GetTempPath(), "vaultmedia-bench-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var inputPath = Path.Combine(directory, "synthetic.bin");
-        var outputPath = Path.Combine(directory, "synthetic.vmedia");
+        var outputPath = Path.Combine(directory, "synthetic.dx");
         var buffer = new byte[1024 * 1024];
         RandomNumberGenerator.Fill(buffer);
         try
@@ -77,7 +77,7 @@ static class Benchmark
                 for (var i = 0; i < sizeMiB; i++) output.Write(buffer);
             const string password = "benchmark-only-not-a-user-secret";
             // Warm up JIT, providers and the bounded plaintext buffer pool.
-            var warm = Path.Combine(directory, "warm.vmedia");
+            var warm = Path.Combine(directory, "warm.dx");
             MediaEncryptor.EncryptFile(inputPath, warm, password, new(chunkKiB * 1024));
             using (var s = new EncryptedMediaStream(warm, password)) while (s.Read(buffer) > 0) { }
             File.Delete(warm);

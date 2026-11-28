@@ -20,8 +20,8 @@ try
     var video = Path.Combine(directory, "test.y4m");
     CreateWave(wave);
     CreateVideo(video);
-    var encryptedWave = wave + ".vmedia";
-    var encryptedVideo = video + ".vmedia";
+    var encryptedWave = wave + ".dx";
+    var encryptedVideo = video + ".dx";
     MediaEncryptor.EncryptFile(wave, encryptedWave, password, new(65536, 100000));
     MediaEncryptor.EncryptFile(video, encryptedVideo, password, new(65536, 100000));
 
@@ -76,8 +76,8 @@ try
     {
         var samples = Path.GetFullPath(args[1]);
         Directory.CreateDirectory(samples);
-        File.Copy(encryptedWave, Path.Combine(samples, "demo-audio.vmedia"), overwrite: true);
-        File.Copy(encryptedVideo, Path.Combine(samples, "demo-video.vmedia"), overwrite: true);
+        File.Copy(encryptedWave, Path.Combine(samples, "demo-audio.dx"), overwrite: true);
+        File.Copy(encryptedVideo, Path.Combine(samples, "demo-video.dx"), overwrite: true);
         Console.WriteLine($"Synthetic encrypted samples: {samples}; demo password: {password}");
     }
     Console.WriteLine($"RESULT {passed} passed, {failed} failed");

@@ -15,7 +15,7 @@ public sealed record MediaSource(string Id, string DisplayName, long Size, Func<
     public string Fingerprint()
     {
         using var input = Open(); Span<byte> header = stackalloc byte[128]; input.ReadExactly(header);
-        if (!header[..8].SequenceEqual("VLTAV001"u8)) throw new InvalidDataException("不是加密媒体格式。");
+        if (!header[..8].SequenceEqual("VLTAV002"u8)) throw new InvalidDataException("不是加密媒体格式。");
         return Convert.ToHexString(SHA256.HashData(header));
     }
 }
@@ -29,7 +29,7 @@ public static class FolderScanner
         foreach (var path in Directory.EnumerateFiles(root, "*", options))
         {
             token.ThrowIfCancellationRequested();
-            if (!string.Equals(Path.GetExtension(path), ".vmedia", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.Equals(Path.GetExtension(path), ".dx", StringComparison.OrdinalIgnoreCase)) continue;
             MediaSource? source = null;
             try { source = MediaSource.FromPath(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (source is not null) yield return source;

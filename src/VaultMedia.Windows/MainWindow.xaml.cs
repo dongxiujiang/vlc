@@ -90,7 +90,7 @@ public partial class MainWindow : Window
     private void OpenClick(object sender, RoutedEventArgs e)
     {
         if (!_ready || _operation is not null) return;
-        var picker = new OpenFileDialog { Filter = "加密媒体|*.vmedia", Multiselect = true };
+        var picker = new OpenFileDialog { Filter = "加密媒体|*.dx", Multiselect = true };
         if (picker.ShowDialog(this) != true) return;
         AddSources(picker.FileNames.Select(MediaSource.FromPath));
     }
@@ -288,7 +288,7 @@ public partial class MainWindow : Window
     {
         if (_operation is not null || e.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
         if (paths.Length == 1 && Directory.Exists(paths[0])) await Scan(paths[0]);
-        else AddSources(paths.Where(p => string.Equals(Path.GetExtension(p), ".vmedia", StringComparison.OrdinalIgnoreCase)).Select(MediaSource.FromPath));
+        else AddSources(paths.Where(p => string.Equals(Path.GetExtension(p), ".dx", StringComparison.OrdinalIgnoreCase)).Select(MediaSource.FromPath));
     }
     private void Busy(bool busy) { ImportButton.IsEnabled = FolderButton.IsEnabled = !busy; CancelButton.Visibility = Progress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed; }
     private void ShowError(Exception e) => Status.Text = e is CryptographicException ? "密码错误或密文损坏。" : e.Message;

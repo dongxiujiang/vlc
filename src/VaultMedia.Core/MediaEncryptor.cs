@@ -22,7 +22,7 @@ public static class MediaEncryptor
         options ??= new(); ContainerFormat.ValidateChunk(options.ChunkSize);
         _ = ContainerFormat.EncodedLength(length, options.ChunkSize);
         var destination = Path.GetFullPath(destinationPath);
-        if (!string.Equals(Path.GetExtension(destination), ".vmedia", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("输出需使用 .vmedia 后缀。");
+        if (!string.Equals(Path.GetExtension(destination), ".dx", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("输出需使用 .dx 后缀。");
         if (File.Exists(destination)) throw new IOException("目标已存在，不会覆盖。");
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".partial";
         var key = RandomNumberGenerator.GetBytes(32); byte[]? plain = null, cipher = null; bool created = false;

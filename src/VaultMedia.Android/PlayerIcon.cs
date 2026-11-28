@@ -3,7 +3,7 @@ using Android.Graphics.Drawables;
 using GPath = Android.Graphics.Path;
 namespace VaultMedia.AndroidClient;
 
-internal enum PlayerSymbol { Play, Pause, Stop, Previous, Next, Back, Forward, Folder, Import, List, Lock, File, Search, Close, Chevron }
+internal enum PlayerSymbol { Play, Pause, Stop, Previous, Next, Back, Forward, Folder, Import, List, Lock, File, Search, Close, Chevron, More }
 
 /// <summary>Resolution-independent controls; avoids font-dependent transport glyphs.</summary>
 internal sealed class PlayerIcon(PlayerSymbol symbol, Color color, int size) : Drawable
@@ -34,6 +34,7 @@ internal sealed class PlayerIcon(PlayerSymbol symbol, Color color, int size) : D
             case PlayerSymbol.File: path.MoveTo(5, 2); path.LineTo(15, 2); path.LineTo(20, 7); path.LineTo(20, 22); path.LineTo(5, 22); path.Close(); path.MoveTo(15, 2); path.LineTo(15, 8); path.LineTo(20, 8); break;
             case PlayerSymbol.Search: path.AddCircle(10, 10, 6, GPath.Direction.Cw!); path.MoveTo(15, 15); path.LineTo(21, 21); break;
             case PlayerSymbol.Close: path.MoveTo(6, 6); path.LineTo(18, 18); path.MoveTo(18, 6); path.LineTo(6, 18); break;
+            case PlayerSymbol.More: _paint.SetStyle(Paint.Style.Fill); foreach (int x in new[] { 5, 12, 19 }) path.AddCircle(x, 12, 1.7f, GPath.Direction.Cw!); break;
             case PlayerSymbol.Chevron: path.MoveTo(15, 5); path.LineTo(8, 12); path.LineTo(15, 19); break;
         }
         canvas.DrawPath(path, _paint); canvas.Restore();

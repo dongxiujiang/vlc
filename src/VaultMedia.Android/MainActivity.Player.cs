@@ -1,0 +1,209 @@
+using Android.App;
+using ColorStateList = Android.Content.Res.ColorStateList;
+using Android.Graphics;
+using Android.Graphics.Drawables;
+using Android.OS;
+using Android.Text;
+using Android.Views;
+using Android.Widget;
+using VaultMedia.Library;
+using VideoView = LibVLCSharp.Platforms.Android.VideoView;
+
+namespace VaultMedia.AndroidClient;
+
+public sealed partial class MainActivity
+{
+    private long _hideAt, _swipeStart;
+    private TextView _seekHint = null!;
+    private float _touchX, _touchY;
+    private bool _horizontal, _vertical;
+
+    private void BuildPlayer()
+    {
+        _playerPane = new FrameLayout(this);
+        _playerPane.SetBackgroundColor(Color.Black);
+        _video = new VideoView(this);
+        _playerPane.AddView(_video, new FrameLayout.LayoutParams(-1, -1));
+        var touch = new View(this) { Clickable = true, ContentDescription = "显示或隐藏播放控件" };
+        touch.Click += (_, _) => SetControls(!_controlsVisible);
+        touch.Touch += OnVideoTouch;
+        _playerPane.AddView(touch, new FrameLayout.LayoutParams(-1, -1));
+
+        var header = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        header.SetGravity(GravityFlags.CenterVertical);
+        header.Background = Shade(GradientDrawable.Orientation.TopBottom!);
+        header.SetPadding(Dp(4), 0, Dp(4), Dp(4));
+        header.AddView(PlayerButton(PlayerSymbol.Chevron, "返回媒体库", ShowLibrary));
+        _playingTitle = Label("", 15, Color.White);
+        _playingTitle.SetSingleLine(true);
+        _playingTitle.Ellipsize = TextUtils.TruncateAt.Middle;
+        _playingTitle.Gravity = GravityFlags.Center;
+        header.AddView(_playingTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        header.AddView(PlayerButton(PlayerSymbol.More, "更多播放选项", ShowPlaybackOptions));
+        _playerPane.AddView(header, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Top));
+
+        var bottom = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        bottom.SetPadding(Dp(14), Dp(10), Dp(14), Dp(4));
+        bottom.Background = Shade(GradientDrawable.Orientation.BottomTop!);
+        var times = new LinearLayout(this);
+        _elapsed = Label("00:00", 12, Color.White);
+        _duration = Label("00:00", 12, Color.White);
+        times.AddView(_elapsed, new LinearLayout.LayoutParams(0, -2, 1));
+        times.AddView(_duration);
+        bottom.AddView(times);
+        _seek = new SeekBar(this) { Max = 1000, ContentDescription = "播放进度" };
+        _seek.ProgressTintList = _seek.ThumbTintList = ColorStateList.ValueOf(Accent);
+        _seek.ProgressBackgroundTintList = ColorStateList.ValueOf(Color.Argb(128, 255, 255, 255));
+        _seek.SetPadding(Dp(5), 0, Dp(5), 0);
+        _seek.StartTrackingTouch += (_, _) => _dragging = true;
+        _seek.ProgressChanged += (_, e) =>
+        {
+            if (e.FromUser && _playback is not null)
+                _elapsed.Text = Format((long)(_playback.Player.Length * (e.Progress / 1000d)));
+        };
+        _seek.StopTrackingTouch += (_, _) =>
+        {
+            if (_playback?.Player.IsSeekable == true) _playback.Player.Position = _seek.Progress / 1000f;
+            _dragging = false; SetControls(true);
+        };
+        bottom.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(26)));
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        row.SetGravity(GravityFlags.Center);
+        _previous = PlayerButton(PlayerSymbol.Previous, "上一项", () => PlayAdjacent(-1));
+        _next = PlayerButton(PlayerSymbol.Next, "下一项", () => PlayAdjacent(1));
+        _playToggle = PlayerButton(PlayerSymbol.Play, "播放或暂停", () => { _playback?.Pause(); SetControls(true); });
+        var ring = Surface(Color.Transparent, 24); ring.SetStroke(Dp(2), Color.White);
+        _playToggle.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Argb(90,255,255,255)), ring, null);
+        row.AddView(_previous); row.AddView(_playToggle); row.AddView(_next);
+        bottom.AddView(row);
+        _playerPane.AddView(bottom, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
+        _playerControls = [header, bottom];
+
+        _seekHint = Label("", 18, Color.White);
+        _seekHint.Background = Surface(Color.Argb(180, 18, 18, 18), 10);
+        _seekHint.SetPadding(Dp(16), Dp(8), Dp(16), Dp(8));
+        _seekHint.Visibility = ViewStates.Gone;
+        _playerPane.AddView(_seekHint, new FrameLayout.LayoutParams(-2, -2, GravityFlags.Center));
+    }
+
+    private static GradientDrawable Shade(GradientDrawable.Orientation direction)
+        => new(direction, [Color.Argb(185, 0, 0, 0).ToArgb(), Color.Transparent.ToArgb()]);
+
+    private ImageButton PlayerButton(PlayerSymbol symbol, string label, Action action)
+    {
+        var button = IconButton(symbol, label, action);
+        button.SetImageDrawable(new PlayerIcon(symbol, Color.White, Dp(22)));
+        return button;
+    }
+
+    private void SetControls(bool visible)
+    {
+        _controlsVisible = visible;
+        _hideAt = SystemClock.UptimeMillis() + 3000;
+        foreach (var control in _playerControls)
+            control.Visibility = visible && _playerExpanded ? ViewStates.Visible : ViewStates.Gone;
+    }
+
+    private void TickPlayer(bool playing)
+    {
+        if (!_controlsVisible || _dragging) return;
+        if (playing && SystemClock.UptimeMillis() >= _hideAt)
+        {
+            SetControls(false);
+            return;
+        }
+        var player = _playback!.Player;
+        _seek.Enabled = player.IsSeekable && player.Length > 0;
+        int position = Math.Clamp((int)(player.Position * 1000), 0, 1000);
+        if (_seek.Progress != position) _seek.Progress = position;
+        var elapsed = Format(player.Time); var duration = Format(player.Length);
+        if (_elapsed.Text != elapsed) _elapsed.Text = elapsed;
+        if (_duration.Text != duration) _duration.Text = duration;
+    }
+
+    private void OnVideoTouch(object? sender, View.TouchEventArgs e)
+    {
+        if (sender is not View view || e.Event is not { } motion) return;
+        e.Handled = true;
+        float dx = motion.GetX() - _touchX, dy = motion.GetY() - _touchY;
+        switch (motion.ActionMasked)
+        {
+            case MotionEventActions.Down:
+                CancelScrub(); _touchX = motion.GetX(); _touchY = motion.GetY();
+                _swipeStart = Math.Max(0, _playback?.Player.Time ?? 0);
+                break;
+            case MotionEventActions.Move:
+                if (!_horizontal && !_vertical && Math.Max(Math.Abs(dx), Math.Abs(dy)) > ViewConfiguration.Get(this)!.ScaledTouchSlop)
+                {
+                    _horizontal = Math.Abs(dx) > Math.Abs(dy);
+                    _vertical = !_horizontal;
+                }
+                if (_horizontal && _playback?.Player.IsSeekable == true && _playback.Player.Length > 0)
+                {
+                    _dragging = true;
+                    long target = SwipeTime(dx, view.Width);
+                    _seekHint.Text = $"{Format(target)} / {Format(_playback.Player.Length)}";
+                    _seekHint.Visibility = ViewStates.Visible;
+                    _elapsed.Text = Format(target);
+                    _seek.Progress = (int)(1000d * target / _playback.Player.Length);
+                }
+                break;
+            case MotionEventActions.Up:
+                if (_dragging && _playback?.Player.IsSeekable == true)
+                {
+                    _playback.Player.Time = SwipeTime(dx, view.Width);
+                    SetControls(true);
+                }
+                else if (!_horizontal && !_vertical) view.PerformClick();
+                CancelScrub();
+                break;
+            case MotionEventActions.PointerDown:
+            case MotionEventActions.Cancel:
+                CancelScrub(); _vertical = true;
+                break;
+        }
+    }
+
+    private long SwipeTime(float dx, int width)
+    {
+        long length = _playback!.Player.Length;
+        double window = Math.Min(length, 120_000);
+        return Math.Clamp(_swipeStart + (long)(dx * window / Math.Max(1, width)), 0, Math.Max(0, length - 1));
+    }
+
+    private void CancelScrub()
+    {
+        _horizontal = _vertical = _dragging = false;
+        _seekHint.Visibility = ViewStates.Gone;
+    }
+
+    private void ShowPlaybackOptions()
+    {
+        string[] items = [$"播放倍速  ·  {_preferences.Rate:0.##}×", $"跳转间隔  ·  {_preferences.SeekSeconds} 秒",
+            $"后退 {_preferences.SeekSeconds} 秒", $"快进 {_preferences.SeekSeconds} 秒", "停止播放"];
+        new AlertDialog.Builder(this)!.SetItems(items, (_, e) =>
+        {
+            switch (e.Which)
+            {
+                case 0:
+                    new AlertDialog.Builder(this)!.SetTitle("播放倍速")!.SetItems(PlaybackPreferences.Rates.Select(x => $"{x:0.##}×").ToArray(), (_, choice) =>
+                    {
+                        float rate = PlaybackPreferences.Rates[choice.Which];
+                        if (_playback?.SetRate(rate) == true) { _preferences = _preferences with { Rate = rate }; _preferences.Save(SettingsPath); }
+                    })!.Show();
+                    break;
+                case 1:
+                    new AlertDialog.Builder(this)!.SetTitle("跳转间隔")!.SetItems(PlaybackPreferences.SeekSteps.Select(x => $"{x} 秒").ToArray(), (_, choice) =>
+                    {
+                        _preferences = _preferences with { SeekSeconds = PlaybackPreferences.SeekSteps[choice.Which] };
+                        if (_playback is not null) _playback.Preferences = _preferences;
+                        _preferences.Save(SettingsPath);
+                    })!.Show();
+                    break;
+                case 2: _playback?.Skip(-1); break;
+                case 3: _playback?.Skip(1); break;
+                case 4: _ = Stop(); break;
+            }
+        })!.Show();
+    }
+}

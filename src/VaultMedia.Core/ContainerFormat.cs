@@ -6,7 +6,7 @@ namespace VaultMedia.Core;
 internal static class ContainerFormat
 {
     public const int HeaderSize = 128, TagSize = 16;
-    public static ReadOnlySpan<byte> Magic => "VLTAV001"u8;
+    public static ReadOnlySpan<byte> Magic => "VLTAV002"u8;
     public static void ValidateChunk(int n)
     {
         if (n < 65536 || n > 4194304 || (n & (n - 1)) != 0) throw new InvalidDataException("Invalid chunk size.");
@@ -20,7 +20,7 @@ internal static class ContainerFormat
     {
         ValidateChunk(chunk); ValidateIterations(iterations);
         var h = new byte[128]; Magic.CopyTo(h);
-        BinaryPrimitives.WriteInt32LittleEndian(h.AsSpan(8), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(h.AsSpan(8), 2);
         BinaryPrimitives.WriteInt32LittleEndian(h.AsSpan(12), 128);
         BinaryPrimitives.WriteInt32LittleEndian(h.AsSpan(16), chunk);
         BinaryPrimitives.WriteInt32LittleEndian(h.AsSpan(20), iterations);
@@ -38,7 +38,7 @@ internal static class ContainerFormat
     }
     public static (long Length, int Chunk, byte[] Key) Open(byte[] h, long fileLength, ReadOnlySpan<char> password)
     {
-        if (h.Length != 128 || !h.AsSpan(0, 8).SequenceEqual(Magic) || BinaryPrimitives.ReadInt32LittleEndian(h.AsSpan(8)) != 1
+        if (h.Length != 128 || !h.AsSpan(0, 8).SequenceEqual(Magic) || BinaryPrimitives.ReadInt32LittleEndian(h.AsSpan(8)) != 2
             || BinaryPrimitives.ReadInt32LittleEndian(h.AsSpan(12)) != 128 || BinaryPrimitives.ReadInt32LittleEndian(h.AsSpan(124)) != 0)
             throw new InvalidDataException("不是支持的加密媒体，或文件头已损坏。");
         var chunk = BinaryPrimitives.ReadInt32LittleEndian(h.AsSpan(16)); ValidateChunk(chunk);

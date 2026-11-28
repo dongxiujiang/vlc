@@ -179,6 +179,6 @@ public sealed partial class MainActivity
         }, token);
         token.ThrowIfCancellationRequested();
         _adapter.Items.RemoveAll(s => s.IsEncrypted); _adapter.Items.AddRange(matches); _adapter.NotifyDataSetChanged();
-        _status.Text = $"已解锁 {matches.Count}/{files.Length} 个加密文件。" + (matches.Count < files.Length ? "其余文件密码不同、已损坏或无法读取。" : "");
+        _status.Text = $"已解锁 {matches.Count}/{files.Length} 个加密文件。" + (matches.Count < files.Length ? "其余文件格式不支持、密码不同、已损坏或无法读取。" : "");
     }
 }

@@ -10,11 +10,12 @@ internal sealed class DocumentAccess(ContentResolver resolver)
     public MediaSource Media(Uri uri)
     {
         var (name, size) = Describe(uri);
-        return Source(uri, name, size, resolver.GetType(uri)) ?? throw new IOException($"不支持此文件：{name}。请选择音视频或 .vmedia 文件。");
+        return Source(uri, name, size, resolver.GetType(uri)) ?? throw new IOException($"不支持此文件：{name}。请选择音视频或 .dx 文件。");
     }
     private MediaSource? Source(Uri uri, string name, long size, string? mime)
     {
-        bool encrypted = name.EndsWith(".vmedia", StringComparison.OrdinalIgnoreCase);
+        if (name.EndsWith(".vmedia", StringComparison.OrdinalIgnoreCase)) return null;
+        bool encrypted = name.EndsWith(".dx", StringComparison.OrdinalIgnoreCase);
         if (!encrypted && mime?.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) != true &&
             mime?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) != true &&
             Path.GetExtension(name).ToLowerInvariant() is not (".mp4" or ".m4v" or ".mkv" or ".mov" or ".avi" or ".webm" or ".mp3" or ".m4a" or ".flac" or ".wav" or ".aac" or ".ogg")) return null;

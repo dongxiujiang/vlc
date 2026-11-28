@@ -25,7 +25,7 @@ public sealed partial class MainActivity : Activity
     private const int PickOriginal = 100, PickTree = 101, PickMedia = 102, ExportCiphertext = 103;
     private LibVLC? _vlc; private PlaybackController? _playback; private PreviewCache? _cache; private PreviewService? _previews;
     private DocumentAccess _documents = null!; private VideoView _video = null!; private MediaAdapter _adapter = null!; private ListView _list = null!;
-    private TextView _status = null!, _clock = null!; private EditText _passwordBox = null!; private Button _back = null!, _forward = null!, _import = null!;
+    private TextView _status = null!, _elapsed = null!, _duration = null!; private EditText _passwordBox = null!; private Button _import = null!;
     private SeekBar _seek = null!; private ProgressBar _progress = null!;
     private LinearLayout _passwordRow = null!;
     private MediaSource? _exportSource;
@@ -35,8 +35,8 @@ public sealed partial class MainActivity : Activity
     private CancellationTokenSource _previewCts = new(); private CancellationTokenSource? _operation;
     private char[] _password = []; private bool _destroyed, _dragging; private PlaybackPreferences _preferences = new();
     private bool _wasPlaying;
-    private LinearLayout _appBar = null!, _navigation = null!, _playerPane = null!, _miniPlayer = null!;
-    private FrameLayout _libraryPane = null!;
+    private LinearLayout _appBar = null!, _navigation = null!, _miniPlayer = null!;
+    private FrameLayout _playerPane = null!, _libraryPane = null!;
     private View _emptyState = null!;
     private TextView _libraryCount = null!, _playingTitle = null!, _miniTitle = null!;
     private ImageButton _playToggle = null!, _miniToggle = null!;
@@ -97,42 +97,7 @@ public sealed partial class MainActivity : Activity
         root.AddView(_passwordRow);
 
         var body = new FrameLayout(this);
-        _playerPane = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; _playerPane.SetBackgroundColor(Color.White);
-        var playerHeader = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; playerHeader.SetGravity(GravityFlags.CenterVertical);
-        playerHeader.AddView(IconButton(PlayerSymbol.Chevron, "返回媒体库", ShowLibrary)); _playingTitle = Label(_currentSource?.DisplayName ?? "正在播放", 14); _playingTitle.SetSingleLine(true); _playingTitle.Ellipsize = TextUtils.TruncateAt.End;
-        playerHeader.AddView(_playingTitle, new LinearLayout.LayoutParams(0, Dp(48), 1)); _playerPane.AddView(playerHeader);
-        var videoSurface = new FrameLayout(this); videoSurface.SetBackgroundColor(Color.Black);
-        _video = new VideoView(this);
-        videoSurface.AddView(_video, new FrameLayout.LayoutParams(-1, -1)); _playerPane.AddView(videoSurface, new LinearLayout.LayoutParams(-1, 0, 1));
-        var tapArea = new View(this) { ContentDescription = "显示或隐藏播放控件" };
-        tapArea.Click += (_, _) => { _controlsVisible = !_controlsVisible; UpdatePresentation(); };
-        videoSurface.AddView(tapArea, new FrameLayout.LayoutParams(-1, -1));
-        _seek = new SeekBar(this) { Max = 1000, ContentDescription = "播放进度" }; _seek.ProgressTintList = ColorStateList.ValueOf(Accent); _seek.ThumbTintList = ColorStateList.ValueOf(Accent);
-        _seek.StartTrackingTouch += (_, _) => _dragging = true;
-        _seek.StopTrackingTouch += (_, _) => { _dragging = false; if (_playback?.Player.IsSeekable == true) _playback.Player.Position = _seek.Progress / 1000f; }; _playerPane.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(30)));
-        var controls = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; controls.SetGravity(GravityFlags.Center);
-        _back = Button($"−{_preferences.SeekSeconds} s", () => _playback?.Skip(-1)); _forward = Button($"+{_preferences.SeekSeconds} s", () => _playback?.Skip(1));
-        _previous = IconButton(PlayerSymbol.Previous, "上一项", () => PlayAdjacent(-1)); controls.AddView(_previous);
-        controls.AddView(_back, new LinearLayout.LayoutParams(Dp(68), Dp(48)));
-        _playToggle = IconButton(PlayerSymbol.Play, "播放或暂停", () => _playback?.Pause(), true); controls.AddView(_playToggle);
-        controls.AddView(_forward, new LinearLayout.LayoutParams(Dp(68), Dp(48)));
-        _next = IconButton(PlayerSymbol.Next, "下一项", () => PlayAdjacent(1)); controls.AddView(_next);
-        playerHeader.AddView(IconButton(PlayerSymbol.Stop, "停止播放", () => _ = Stop())); _playerPane.AddView(controls);
-        var options = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; options.SetPadding(Dp(16), 0, Dp(12), Dp(8)); options.SetGravity(GravityFlags.CenterVertical);
-        _clock = Label("00:00 / 00:00", 11, Muted); options.AddView(_clock, new LinearLayout.LayoutParams(0, Dp(48), 1));
-        var speed = new Spinner(this) { ContentDescription = "播放倍速" }; speed.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerDropDownItem, PlaybackPreferences.Rates.Select(x => $"{x:0.##}×").ToArray());
-        speed.SetSelection(Array.IndexOf(PlaybackPreferences.Rates, _preferences.Rate)); speed.ItemSelected += (_, e) =>
-        {
-            var rate = PlaybackPreferences.Rates[e.Position];
-            if (_playback is not null && !_playback.SetRate(rate)) { _status.Text = "该媒体不支持所选倍速。"; return; }
-            _preferences = _preferences with { Rate = rate }; _preferences.Save(SettingsPath);
-        };
-        options.AddView(speed, new LinearLayout.LayoutParams(Dp(86), Dp(48)));
-        var skip = new Spinner(this) { ContentDescription = "快进后退秒数" }; skip.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerDropDownItem, new[] { "5 秒", "10 秒", "15 秒" }); skip.SetSelection(Array.IndexOf(PlaybackPreferences.SeekSteps, _preferences.SeekSeconds));
-        skip.ItemSelected += (_, e) => { var n = PlaybackPreferences.SeekSteps[e.Position]; _preferences = _preferences with { SeekSeconds = n }; if (_playback is not null) _playback.Preferences = _preferences; _back.Text = $"−{n} s"; _forward.Text = $"+{n} s"; _preferences.Save(SettingsPath); };
-        options.AddView(skip, new LinearLayout.LayoutParams(Dp(84), Dp(48))); _playerPane.AddView(options);
-        _playerControls = [playerHeader, _seek, controls, options];
-
+        BuildPlayer();
         _libraryPane = new FrameLayout(this) { Clickable = true };
         _libraryPane.SetBackgroundColor(Color.White);
         var library = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical };
@@ -187,7 +152,7 @@ public sealed partial class MainActivity : Activity
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
     }
-    private void ShowLibrary() { _playerExpanded = false; UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
+    private void ShowLibrary() { _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
     private void ShowPlayer()
     {
         if (_currentSource is null) return;
@@ -199,7 +164,8 @@ public sealed partial class MainActivity : Activity
         }
         CurrentFocus?.ClearFocus();
         _playerExpanded = true;
-        _controlsVisible = true;
+        RequestedOrientation = ScreenOrientation.FullSensor;
+        SetControls(true);
         UpdatePresentation();
     }
     public override void OnBackPressed()
@@ -236,7 +202,7 @@ public sealed partial class MainActivity : Activity
         }
         else Window!.DecorView.SystemUiFlags = _playerExpanded
             ? SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky : SystemUiFlags.LightStatusBar | SystemUiFlags.LightNavigationBar;
-        foreach (var control in _playerControls) control.Visibility = _controlsVisible ? ViewStates.Visible : ViewStates.Gone;
+        foreach (var control in _playerControls) control.Visibility = _playerExpanded && _controlsVisible ? ViewStates.Visible : ViewStates.Gone;
         if (_playerExpanded) _passwordRow.Visibility = ViewStates.Gone;
         _statusRow.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         UpdateTrackButtons();
@@ -467,13 +433,7 @@ public sealed partial class MainActivity : Activity
             }
             if (_wasPlaying && !playing) _adapter.NotifyDataSetChanged();
             _wasPlaying = playing;
-            if (_playerExpanded && _controlsVisible)
-            {
-                var position = Math.Clamp((int)(_playback.Player.Position * 1000), 0, 1000);
-                if (!_dragging && _seek.Progress != position) _seek.Progress = position;
-                var time = $"{Format(_playback.Player.Time)} / {Format(_playback.Player.Length)}";
-                if (_clock.Text != time) _clock.Text = time;
-            }
+            if (_playerExpanded) TickPlayer(playing);
             if (_playback.InputError is { } error) Error(error);
         }
         _handler.PostDelayed(Tick, 250);

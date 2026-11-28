@@ -19,7 +19,7 @@ if errorlevel 1 (
         echo The index already contains staged changes. Review and commit them before publishing.
         goto failed
     )
-    git add -- .gitignore AGENTS.md Build-Android.cmd Upload-GitHub.cmd Directory.Build.props NuGet.Config README.md THIRD_PARTY_NOTICES.md VaultMedia.slnx deploy docs licenses samples/README.txt samples/demo.vmedia src tests tools || goto failed
+    git add -- .gitignore AGENTS.md Build-Android.cmd Upload-GitHub.cmd Directory.Build.props NuGet.Config README.md THIRD_PARTY_NOTICES.md VaultMedia.slnx deploy docs licenses samples/README.txt samples/demo.dx src tests tools || goto failed
     git commit -m "Import VaultMedia players and Docker download site" || goto failed
 )
 set "dirty="

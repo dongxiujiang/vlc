@@ -3,7 +3,8 @@
 **/obj/
 artifacts/
 *.vmedia
-!samples/demo.vmedia
+*.dx
+!samples/demo.dx
 *.partial
 *.user
 *.log
