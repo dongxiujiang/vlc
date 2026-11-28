@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE_FILES = ("compose.yaml", "container.conf", "host-nginx.conf.example",
-              "README.md", "site/index.html", "site/style.css")
+              "README.md", "site/index.html", "site/style.css", "site/vaultmedia.png")
 
 
 def sha256(path):

@@ -4,14 +4,17 @@ body { margin: 0; }
 .wrap { width: min(1140px, calc(100% - 80px)); margin-inline: auto; }
 header { border-bottom: 1px solid #d0d4cb; }
 .brand { display: flex; align-items: center; gap: 12px; height: 76px; font-size: 23px; font-weight: 720; letter-spacing: -.06em; }
-.mark { display: grid; place-items: center; width: 31px; height: 31px; background: #192528; border-radius: 8px; }
-.mark::after { content: ""; margin-left: 3px; border-left: 12px solid #ffa052; border-block: 7px solid transparent; }
+.mark { display: block; flex: none; }
 main { display: grid; grid-template-columns: 1.12fr 1fr; gap: clamp(30px, 6vw, 100px); padding-block: clamp(48px, 8vw, 108px); align-items: start; }
 .intro { padding-top: 12px; }
-.eyebrow { font-family: "Courier New", monospace; font-size: 14px; letter-spacing: .1em; text-transform: uppercase; color: #5a685f; margin: 0 0 28px; }
+.eyebrow { font-size: 14px; color: #5a685f; margin: 0 0 20px; }
+.eyebrow strong { font-family: "Courier New", monospace; color: #91401a; margin-left: .35em; }
 h1 { font-size: clamp(64px, 6.5vw, 104px); letter-spacing: -.07em; line-height: 1.08; margin: 0; }
 h1 span { color: #ce561c; }
 .description { max-width: 27em; font-size: 17px; line-height: 1.9; color: #4e5b57; margin-top: 26px; }
+.release-note { max-width: 27em; border-left: 3px solid #ce561c; padding-left: 15px; margin-top: 30px; }
+.release-note h2 { margin: 0; }
+.release-note p { font-size: 14px; line-height: 1.7; color: #4e5b57; margin: 5px 0 0; }
 .downloads { border-top: 3px solid #233032; }
 h2 { font-size: 15px; letter-spacing: .05em; margin: 16px 0 0; }
 article { padding: 25px 0; border-bottom: 1px solid #cbd0c7; }
@@ -26,6 +29,7 @@ h3 { font-size: 32px; font-weight: 650; line-height: 1.1; letter-spacing: -.05em
 .monitor::after { content: ""; position: absolute; bottom: 12px; width: 13px; height: 2px; background: #314941; }
 .button { display: flex; align-items: center; justify-content: space-between; text-decoration: none; background: #1f3030; color: #fff; padding: 12px 16px; border-radius: 6px; min-height: 48px; font-size: 15px; font-weight: 600; }
 .button:hover { background: #304745; }
+.size { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 400; }
 .button b { color: #ffa052; font-size: 21px; line-height: 1; }
 .checksums { display: inline-block; padding-block: 19px; color: #3b504a; font-size: 13px; text-underline-offset: 3px; }
 a:focus-visible { outline: 3px solid #c05012; outline-offset: 4px; }
@@ -37,6 +41,7 @@ a:focus-visible { outline: 3px solid #c05012; outline-offset: 4px; }
   h1 { font-size: clamp(43px, 9vw, 64px); }
   h1 br { display: none; }
   .description { margin: 14px 0 0; font-size: 15px; }
+  .release-note { margin-top: 16px; }
   article { padding: 18px 0; }
   h3 { font-size: 27px; }
 }
