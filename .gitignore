@@ -1,0 +1,15 @@
+.tools/
+**/bin/
+**/obj/
+artifacts/
+*.vmedia
+!samples/demo.vmedia
+*.partial
+*.user
+*.log
+backups/
+verification/
+deploy/downloads/
+*.keystore
+*.jks
+.env

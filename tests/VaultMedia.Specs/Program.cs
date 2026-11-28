@@ -1,0 +1,134 @@
+using System.Security.Cryptography;
+using System.Text;
+using VaultMedia.Core;
+using VaultMedia.Library;
+
+var root = Path.Combine(Path.GetTempPath(), "vaultmedia-v02-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+const string password = "测试密码-Windows-Android-2026"; const int chunk = 65536; int passed = 0, failed = 0;
+try
+{
+    foreach (var length in new[] { 0, 1, chunk - 1, chunk, chunk + 1, chunk * 5 + 67 })
+        await Test($"round trip / random / cross-block reads: {length}", () =>
+        {
+            var data = new byte[length]; new Random(length).NextBytes(data); var path = Encrypt(data);
+            var before = SHA256.HashData(File.ReadAllBytes(path));
+            using (var reader = new EncryptedMediaStream(path, password))
+            {
+                var recovered = new byte[length]; reader.ReadExactly(recovered); Assert(recovered.AsSpan().SequenceEqual(data), "round trip mismatch");
+                for (int i = 0; i < 40; i++)
+                {
+                    var offset = length == 0 ? 0 : new Random(i).Next(length); var size = Math.Min(90000, length - offset);
+                    reader.Position = offset; var result = new byte[size]; reader.ReadExactly(result);
+                    Assert(result.AsSpan().SequenceEqual(data.AsSpan(offset, size)), "seek mismatch");
+                }
+                Assert(reader.BufferCapacityBytes <= chunk * 3, "reader allocated unbounded buffers");
+            }
+            Assert(before.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "playback modified ciphertext");
+        });
+    await Test("wrong password rejected, including empty input", () =>
+    {
+        foreach (var n in new[] { 0, 42 }) { var path = Encrypt(new byte[n]); Throws<CryptographicException>(() => { using var s = new EncryptedMediaStream(path, "incorrect-password"); }); }
+    });
+    await Test("tampered block exposes no plaintext", () =>
+    {
+        var path = Encrypt(new byte[chunk * 2]); var bytes = File.ReadAllBytes(path); bytes[140] ^= 1; File.WriteAllBytes(path, bytes);
+        using var reader = new EncryptedMediaStream(path, password); var sentinel = Enumerable.Repeat((byte)41, 10).ToArray();
+        Throws<CryptographicException>(() => reader.ReadExactly(sentinel)); Assert(sentinel.All(b => b == 41), "unauthenticated plaintext leaked");
+        Throws<IOException>(() => reader.ReadByte());
+    });
+    await Test("truncation / append / reorder rejected", () =>
+    {
+        var path = Encrypt(new byte[chunk * 2]); var bytes = File.ReadAllBytes(path);
+        File.WriteAllBytes(path, bytes[..^1]); Throws<InvalidDataException>(() => { using var s = new EncryptedMediaStream(path, password); });
+        File.WriteAllBytes(path, [.. bytes, 0]); Throws<InvalidDataException>(() => { using var s = new EncryptedMediaStream(path, password); });
+        var first = bytes.AsSpan(128, chunk + 16).ToArray(); bytes.AsSpan(128 + chunk + 16).CopyTo(bytes.AsSpan(128)); first.CopyTo(bytes, 128 + chunk + 16); File.WriteAllBytes(path, bytes);
+        using var reader = new EncryptedMediaStream(path, password); Throws<CryptographicException>(() => reader.ReadByte());
+    });
+    await Test("last-block seek reads one block only", () =>
+    {
+        using var reader = new EncryptedMediaStream(Encrypt(new byte[chunk * 10]), password);
+        reader.Seek(-1, SeekOrigin.End); Assert(reader.ReadByte() == 0 && reader.BlocksDecrypted == 1, "seek decrypted preceding blocks");
+        reader.Seek(-2, SeekOrigin.End); Assert(reader.ReadByte() == 0 && reader.BlocksDecrypted == 1, "same-block cache missed");
+    });
+    await Test("nonseekable original input encrypts without staging", () =>
+    {
+        var data = new byte[chunk + 17]; new Random(9).NextBytes(data); using var source = new ForwardOnly(data);
+        var path = Path.Combine(root, Guid.NewGuid() + ".vmedia"); MediaEncryptor.EncryptStream(source, data.Length, path, password, new(chunk, 100000));
+        using var reader = new EncryptedMediaStream(path, password); var got = new byte[data.Length]; reader.ReadExactly(got); Assert(got.AsSpan().SequenceEqual(data), "forward stream failed");
+    });
+    await Test("all playback rates and 5/10/15 second seek settings persist", () =>
+    {
+        var settings = Path.Combine(root, "settings.json");
+        foreach (var rate in PlaybackPreferences.Rates) foreach (var step in PlaybackPreferences.SeekSteps)
+        {
+            var p = new PlaybackPreferences { Rate = rate, SeekSeconds = step, LastFolder = Path.Combine(root, "示例媒体") }; p.Save(settings); Assert(PlaybackPreferences.Load(settings) == p, "preferences did not persist");
+            Assert(p.SeekTarget(20000, 100000, 1) == 20000 + step * 1000, "forward step");
+            Assert(p.SeekTarget(20000, 100000, -1) == 20000 - step * 1000, "backward step");
+            Assert(p.SeekTarget(100, 1000, -1) == 0 && p.SeekTarget(950, 1000, 1) == 999, "bounds");
+            Assert(p.SeekTarget(long.MaxValue - 2, 0, 1) == long.MaxValue, "overflow");
+        }
+        Assert(new PlaybackPreferences { Rate = float.NaN, SeekSeconds = 7 }.Validate() == new PlaybackPreferences(), "invalid preferences accepted");
+    });
+    await TestAsync("multi-select encryption, duplicate names and per-file failures", async () =>
+    {
+        var folder = Path.Combine(root, "batch"); var data = new byte[chunk];
+        var sources = new[] { new MediaSource("a", "clip.mp4", data.Length, () => new MemoryStream(data)), new MediaSource("b", "clip.mp4", data.Length, () => new MemoryStream(data)), new MediaSource("c", "../../bad.mp4", 8, () => new MemoryStream([1])), new MediaSource("d", "../safe.wav", 3, () => new MemoryStream([1, 2, 3])) };
+        var results = await BatchEncryptor.RunAsync(sources, folder, password.AsMemory(), options: new(chunk, 100000));
+        Assert(results.Count == 4 && results.Count(r => r.Error is null) == 3, "batch did not continue after failure");
+        Assert(results[0].OutputPath != results[1].OutputPath, "duplicate overwritten");
+        foreach (var r in results.Where(r => r.OutputPath is not null)) Assert(Path.GetFullPath(r.OutputPath!).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar), "output escaped folder");
+        Assert(Directory.GetFiles(folder, "*.partial").Length == 0, "partial residue");
+    });
+    await TestAsync("batch cancellation retains completed items and cleans current partial", async () =>
+    {
+        var folder = Path.Combine(root, "cancel"); using var cts = new CancellationTokenSource();
+        var sources = Enumerable.Range(0, 3).Select(i => new MediaSource(i.ToString(), i + ".mp4", chunk, () => new MemoryStream(new byte[chunk]))).ToArray();
+        try { await BatchEncryptor.RunAsync(sources, folder, password.AsMemory(), new InlineProgress(p => { if (p.Index == 2) cts.Cancel(); }), cts.Token, new(chunk, 100000)); throw new Exception("cancel not observed"); }
+        catch (OperationCanceledException) { }
+        Assert(Directory.GetFiles(folder, "*.vmedia").Length == 1, "completed item lost or cancelled item retained");
+        Assert(Directory.GetFiles(folder, "*.partial").Length == 0, "cancelled partial left behind");
+    });
+    await Test("folder scan is recursive, case insensitive and ignores previews", () =>
+    {
+        var folder = Path.Combine(root, "scan"); Directory.CreateDirectory(Path.Combine(folder, "child"));
+        File.WriteAllBytes(Path.Combine(folder, "a.VMEDIA"), [1]); File.WriteAllBytes(Path.Combine(folder, "b.vthumb"), [1]); File.WriteAllBytes(Path.Combine(folder, "child", "c.vmedia"), [1]);
+        Assert(FolderScanner.Scan(folder, false).Count() == 1 && FolderScanner.Scan(folder, true).Count() == 2, "folder scan mismatch");
+    });
+    await Test("preview persists encrypted, wrong password and tampering fail", () =>
+    {
+        var folder = Path.Combine(root, "previews"); var id = new string('A', 64); var pixels = Enumerable.Repeat((byte)0x33, 64 * 36 * 4).ToArray();
+        using (var cache = new PreviewCache(folder, password))
+        {
+            cache.Write(id, new(64, 36, 12000, "video", pixels)); var restored = cache.Read(id)!;
+            Assert(restored.Pixels.AsSpan().SequenceEqual(pixels), "preview mismatch");
+            var encoded = File.ReadAllBytes(Path.Combine(folder, id + ".vthumb")); Assert(encoded.AsSpan().IndexOf(pixels.AsSpan(0, 128)) < 0, "preview persisted plaintext");
+            encoded[^1] ^= 1; File.WriteAllBytes(Path.Combine(folder, id + ".vthumb"), encoded); Assert(cache.Read(id) is null, "tampered thumbnail accepted");
+            cache.Write(id, MediaPreview.Audio(15000));
+        }
+        using var wrong = new PreviewCache(folder, "incorrect-password"); Assert(wrong.Read(id) is null, "wrong cache password accepted");
+    });
+    await Test("encrypted identity changes when the same original is encrypted twice", () =>
+    {
+        var a = MediaSource.FromPath(Encrypt([1, 2, 3])); var b = MediaSource.FromPath(Encrypt([1, 2, 3])); Assert(a.Fingerprint() != b.Fingerprint(), "key/salt reuse");
+    });
+    if (args.Length > 0) await Test("reads independently generated VLTAV001 compatibility fixture", () =>
+    {
+        using var stream = new EncryptedMediaStream(args[0], "fixture-password-2026"); var data = new byte[stream.Length]; stream.ReadExactly(data);
+        Assert(data.Length == 150000 && data.Select((b, i) => b == (byte)((i * 17 + 31) & 255)).All(x => x), "format v1 incompatibility");
+    });
+    Console.WriteLine($"RESULT: {passed} passed, {failed} failed"); return failed == 0 ? 0 : 1;
+}
+finally { Directory.Delete(root, true); }
+
+string Encrypt(byte[] data)
+{
+    var path = Path.Combine(root, Guid.NewGuid().ToString("N") + ".vmedia"); using var stream = new MemoryStream(data);
+    MediaEncryptor.EncryptStream(stream, data.Length, path, password, new(chunk, 100000)); return path;
+}
+async Task Test(string name, Action body) => await TestAsync(name, () => { body(); return Task.CompletedTask; });
+async Task TestAsync(string name, Func<Task> body)
+{ try { await body(); passed++; Console.WriteLine("PASS " + name); } catch (Exception e) { failed++; Console.WriteLine("FAIL " + name + ": " + e); } }
+static void Assert(bool value, string message) { if (!value) throw new Exception(message); }
+static void Throws<T>(Action body) where T : Exception { try { body(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
+sealed class ForwardOnly(byte[] data) : MemoryStream(data) { public override bool CanSeek => false; }
+sealed class InlineProgress(Action<BatchProgress> callback) : IProgress<BatchProgress> { public void Report(BatchProgress p) => callback(p); }

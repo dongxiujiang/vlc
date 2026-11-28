@@ -1,0 +1,11 @@
+<Solution>
+  <Project Path="src/VaultMedia.Core/VaultMedia.Core.csproj"/>
+  <Project Path="src/VaultMedia.Cli/VaultMedia.Cli.csproj"/>
+  <Project Path="src/VaultMedia.Library/VaultMedia.Library.csproj"/>
+  <Project Path="src/VaultMedia.Playback/VaultMedia.Playback.csproj"/>
+  <Project Path="src/VaultMedia.Windows/VaultMedia.Windows.csproj"/>
+  <Project Path="src/VaultMedia.Android/VaultMedia.Android.csproj"/>
+  <Project Path="tests/VaultMedia.Specs/VaultMedia.Specs.csproj"/>
+  <Project Path="tests/VaultMedia.NativeSpecs/VaultMedia.NativeSpecs.csproj"/>
+  <Project Path="tests/VaultMedia.PlaybackSpecs/VaultMedia.PlaybackSpecs.csproj"/>
+</Solution>

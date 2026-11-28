@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>com.vaultmedia.player</ApplicationId>
+    <ApplicationTitle>VaultMedia</ApplicationTitle>
+    <ApplicationVersion>5</ApplicationVersion>
+    <ApplicationDisplayVersion>0.3.1</ApplicationDisplayVersion>
+    <RootNamespace>VaultMedia.AndroidClient</RootNamespace>
+    <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <!-- Keep JNI registration compatible with Mono JIT and translated ARM emulators. -->
+    <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
+    <RunAOTCompilation Condition="'$(Configuration)' == 'Release'">true</RunAOTCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../VaultMedia.Playback/VaultMedia.Playback.csproj"/>
+    <PackageReference Include="LibVLCSharp" Version="3.10.2"/>
+    <PackageReference Include="VideoLAN.LibVLC.Android" Version="3.7.0-beta" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive"/>
+    <AndroidNativeLibrary Include="$(PkgVideoLAN_LibVLC_Android)/build/android-armv8/*.so" Abi="arm64-v8a" />
+  </ItemGroup>
+</Project>

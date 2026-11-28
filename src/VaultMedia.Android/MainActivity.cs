@@ -1,0 +1,432 @@
+using Android.App;
+using Android.Content;
+using Android.Content.PM;
+using Android.Content.Res;
+using Android.Graphics;
+using Android.Graphics.Drawables;
+using Android.OS;
+using Android.Text;
+using Android.Views;
+using Android.Widget;
+using LibVLCSharp.Platforms.Android;
+using LibVLCSharp.Shared;
+using VaultMedia.Library;
+using VaultMedia.Playback;
+using Color = Android.Graphics.Color;
+using Uri = Android.Net.Uri;
+using VideoView = LibVLCSharp.Platforms.Android.VideoView;
+using Path = System.IO.Path;
+using OperationCanceledException = System.OperationCanceledException;
+
+namespace VaultMedia.AndroidClient;
+[Activity(Label = "VaultMedia", MainLauncher = true, Exported = true, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.KeyboardHidden)]
+public sealed class MainActivity : Activity
+{
+    private const int PickOriginal = 100, PickTree = 101, PickEncrypted = 102, ExportCiphertext = 103;
+    private LibVLC? _vlc; private PlaybackController? _playback; private PreviewCache? _cache; private PreviewService? _previews;
+    private DocumentAccess _documents = null!; private VideoView _video = null!; private MediaAdapter _adapter = null!; private ListView _list = null!;
+    private TextView _status = null!, _clock = null!; private EditText _passwordBox = null!; private Button _back = null!, _forward = null!, _import = null!;
+    private SeekBar _seek = null!; private ProgressBar _progress = null!;
+    private LinearLayout _passwordRow = null!;
+    private MediaSource? _exportSource;
+    private readonly Handler _handler = new(Looper.MainLooper!); private readonly List<Task> _pending = [];
+    private CancellationTokenSource _previewCts = new(); private CancellationTokenSource? _operation;
+    private char[] _password = []; private bool _destroyed, _dragging; private PlaybackPreferences _preferences = new();
+    private bool _wasPlaying;
+    private LinearLayout _appBar = null!, _navigation = null!, _playerPane = null!, _miniPlayer = null!;
+    private FrameLayout _libraryPane = null!;
+    private View _emptyState = null!;
+    private TextView _libraryCount = null!, _playingTitle = null!, _miniTitle = null!;
+    private ImageButton _playToggle = null!, _miniToggle = null!;
+    private Button _cancelTask = null!;
+    private MediaSource? _currentSource;
+    private bool _playerExpanded;
+    private bool _controlsVisible = true;
+    private View[] _playerControls = [];
+    private View _statusRow = null!;
+    private ImageButton _previous = null!, _next = null!;
+    private string _query = "";
+    private string DataPath => FilesDir!.AbsolutePath; private string SettingsPath => Path.Combine(DataPath, "settings.json");
+
+    protected override async void OnCreate(Bundle? saved)
+    {
+        base.OnCreate(saved);
+        VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
+        _preferences = PlaybackPreferences.Load(SettingsPath); _documents = new(ContentResolver!);
+        _adapter = new(this, RequestPreview, BeginExport); _adapter.Changed += RefreshLibrary; BuildLayout();
+        try
+        {
+            LibVLCSharp.Shared.Core.Initialize(); _vlc = new("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--avcodec-hw=any");
+            _playback = new(_vlc) { Preferences = _preferences }; _video.MediaPlayer = _playback.Player;
+            Directory.CreateDirectory(Path.Combine(DataPath, "media")); Add(FolderScanner.Scan(Path.Combine(DataPath, "media"), true));
+            _handler.PostDelayed(Tick, 250);
+            if (_preferences.LastFolder is { } savedFolder && Uri.Parse(savedFolder) is { } tree)
+                await ScanFolder(tree, remember: false);
+        }
+        catch (Exception error) { Error(error); }
+    }
+
+    private static readonly Color Accent = Color.Rgb(239, 121, 0), Ink = Color.Rgb(42, 44, 48), Muted = Color.Rgb(120, 125, 132);
+
+    private void BuildLayout()
+    {
+        bool landscape = Resources!.Configuration!.Orientation == Android.Content.Res.Orientation.Landscape;
+        string typedPassword = _passwordBox?.Text ?? "";
+        var oldVideo = _video; if (oldVideo is not null) oldVideo.MediaPlayer = null;
+        var root = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; root.SetBackgroundColor(Color.White);
+        _appBar = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _appBar.SetGravity(GravityFlags.CenterVertical); _appBar.SetPadding(Dp(18), 0, Dp(6), 0);
+        var brand = new ImageView(this); brand.SetImageDrawable(new PlayerIcon(PlayerSymbol.Play, Accent, Dp(24))); _appBar.AddView(brand, new LinearLayout.LayoutParams(Dp(25), Dp(25)));
+        var titles = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; titles.SetPadding(Dp(12), 0, 0, 0);
+        var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label("VaultMedia", 11, Muted));
+        _appBar.AddView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+        _appBar.AddView(IconButton(PlayerSymbol.File, "打开加密文件", () => Pick(PickEncrypted)));
+        _appBar.AddView(IconButton(PlayerSymbol.Lock, "文件密码", () => { _passwordRow.Visibility = _passwordRow.Visibility == ViewStates.Visible ? ViewStates.Gone : ViewStates.Visible; }));
+        root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(68)));
+
+        _passwordRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal, Visibility = ViewStates.Gone };
+        _passwordRow.SetPadding(Dp(16), Dp(4), Dp(16), Dp(10));
+        _passwordBox = new EditText(this) { Hint = "输入文件密码", Text = typedPassword, TextSize = 14, InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants };
+        _passwordBox.SetSingleLine(true); _passwordBox.SetTextColor(Ink); _passwordBox.SetHintTextColor(Muted);
+        _passwordRow.AddView(_passwordBox, new LinearLayout.LayoutParams(0, Dp(48), 1));
+        _passwordRow.AddView(Button("解锁", () => _ = Unlock(), true), new LinearLayout.LayoutParams(Dp(72), Dp(48)));
+        root.AddView(_passwordRow);
+
+        var body = new LinearLayout(this) { Orientation = landscape ? Android.Widget.Orientation.Horizontal : Android.Widget.Orientation.Vertical };
+        _playerPane = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; _playerPane.SetBackgroundColor(Color.White);
+        var playerHeader = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; playerHeader.SetGravity(GravityFlags.CenterVertical);
+        playerHeader.AddView(IconButton(PlayerSymbol.Chevron, "返回媒体库", ShowLibrary)); _playingTitle = Label(_currentSource?.DisplayName ?? "正在播放", 14); _playingTitle.SetSingleLine(true); _playingTitle.Ellipsize = TextUtils.TruncateAt.End;
+        playerHeader.AddView(_playingTitle, new LinearLayout.LayoutParams(0, Dp(48), 1)); _playerPane.AddView(playerHeader);
+        var videoSurface = new FrameLayout(this); videoSurface.SetBackgroundColor(Color.Black);
+        _video = new VideoView(this); if (_playback is not null) _video.MediaPlayer = _playback.Player;
+        videoSurface.AddView(_video, new FrameLayout.LayoutParams(-1, -1)); _playerPane.AddView(videoSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+        var tapArea = new View(this) { ContentDescription = "显示或隐藏播放控件" };
+        tapArea.Click += (_, _) => { _controlsVisible = !_controlsVisible; UpdatePresentation(); };
+        videoSurface.AddView(tapArea, new FrameLayout.LayoutParams(-1, -1));
+        _seek = new SeekBar(this) { Max = 1000, ContentDescription = "播放进度" }; _seek.ProgressTintList = ColorStateList.ValueOf(Accent); _seek.ThumbTintList = ColorStateList.ValueOf(Accent);
+        _seek.StartTrackingTouch += (_, _) => _dragging = true;
+        _seek.StopTrackingTouch += (_, _) => { _dragging = false; if (_playback?.Player.IsSeekable == true) _playback.Player.Position = _seek.Progress / 1000f; }; _playerPane.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(30)));
+        var controls = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; controls.SetGravity(GravityFlags.Center);
+        _back = Button($"−{_preferences.SeekSeconds} s", () => _playback?.Skip(-1)); _forward = Button($"+{_preferences.SeekSeconds} s", () => _playback?.Skip(1));
+        _previous = IconButton(PlayerSymbol.Previous, "上一项", () => PlayAdjacent(-1)); controls.AddView(_previous);
+        controls.AddView(_back, new LinearLayout.LayoutParams(Dp(68), Dp(48)));
+        _playToggle = IconButton(PlayerSymbol.Play, "播放或暂停", () => _playback?.Pause(), true); controls.AddView(_playToggle);
+        controls.AddView(_forward, new LinearLayout.LayoutParams(Dp(68), Dp(48)));
+        _next = IconButton(PlayerSymbol.Next, "下一项", () => PlayAdjacent(1)); controls.AddView(_next);
+        playerHeader.AddView(IconButton(PlayerSymbol.Stop, "停止播放", () => _ = Stop())); _playerPane.AddView(controls);
+        var options = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; options.SetPadding(Dp(16), 0, Dp(12), Dp(8)); options.SetGravity(GravityFlags.CenterVertical);
+        _clock = Label("00:00 / 00:00", 11, Muted); options.AddView(_clock, new LinearLayout.LayoutParams(0, Dp(48), 1));
+        var speed = new Spinner(this) { ContentDescription = "播放倍速" }; speed.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerDropDownItem, PlaybackPreferences.Rates.Select(x => $"{x:0.##}×").ToArray());
+        speed.SetSelection(Array.IndexOf(PlaybackPreferences.Rates, _preferences.Rate)); speed.ItemSelected += (_, e) =>
+        {
+            var rate = PlaybackPreferences.Rates[e.Position];
+            if (_playback is not null && !_playback.SetRate(rate)) { _status.Text = "该媒体不支持所选倍速。"; return; }
+            _preferences = _preferences with { Rate = rate }; _preferences.Save(SettingsPath);
+        };
+        options.AddView(speed, new LinearLayout.LayoutParams(Dp(86), Dp(48)));
+        var skip = new Spinner(this) { ContentDescription = "快进后退秒数" }; skip.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerDropDownItem, new[] { "5 秒", "10 秒", "15 秒" }); skip.SetSelection(Array.IndexOf(PlaybackPreferences.SeekSteps, _preferences.SeekSeconds));
+        skip.ItemSelected += (_, e) => { var n = PlaybackPreferences.SeekSteps[e.Position]; _preferences = _preferences with { SeekSeconds = n }; if (_playback is not null) _playback.Preferences = _preferences; _back.Text = $"−{n} s"; _forward.Text = $"+{n} s"; _preferences.Save(SettingsPath); };
+        options.AddView(skip, new LinearLayout.LayoutParams(Dp(84), Dp(48))); _playerPane.AddView(options);
+        _playerControls = [playerHeader, _seek, controls, options];
+
+        _libraryPane = new FrameLayout(this);
+        var library = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical };
+        var searchRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; searchRow.SetGravity(GravityFlags.CenterVertical); searchRow.SetPadding(Dp(18), Dp(4), Dp(18), Dp(8));
+        var searchIcon = new ImageView(this); searchIcon.SetImageDrawable(new PlayerIcon(PlayerSymbol.Search, Muted, Dp(20))); searchRow.AddView(searchIcon, new LinearLayout.LayoutParams(Dp(24), Dp(24)));
+        var search = new EditText(this) { Hint = "搜索媒体库", Text = _query, TextSize = 14, Background = null, ContentDescription = "搜索媒体库" }; search.SetSingleLine(true); search.SetTextColor(Ink); search.SetHintTextColor(Muted); search.SetPadding(Dp(10), 0, 0, 0);
+        search.TextChanged += (_, _) => { _query = search.Text ?? ""; _adapter.SetQuery(_query); };
+        searchRow.AddView(search, new LinearLayout.LayoutParams(0, Dp(48), 1)); library.AddView(searchRow);
+        var section = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; section.SetPadding(Dp(18), Dp(4), Dp(18), Dp(10)); section.SetGravity(GravityFlags.CenterVertical);
+        var sectionLabel = Label("全部媒体", 14, Accent); sectionLabel.SetTypeface(null, TypefaceStyle.Bold); section.AddView(sectionLabel, new LinearLayout.LayoutParams(0, Dp(28), 1)); _libraryCount = Label("0 项", 12, Muted); section.AddView(_libraryCount); library.AddView(section);
+        _list = new ListView(this) { Adapter = _adapter, DividerHeight = 0, Background = null }; _list.SetClipToPadding(false); _list.SetPadding(0, 0, 0, Dp(12));
+        _list.ItemClick += (_, e) => _ = Play(_adapter[e.Position]);
+        _list.ItemLongClick += (_, e) => { BeginExport(_adapter[e.Position]); e.Handled = true; };
+        var listArea = new FrameLayout(this); listArea.AddView(_list, new FrameLayout.LayoutParams(-1, -1));
+        var empty = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; empty.SetGravity(GravityFlags.Center); empty.SetPadding(Dp(28), Dp(20), Dp(28), Dp(20));
+        var emptyIcon = new ImageView(this); emptyIcon.SetImageDrawable(new PlayerIcon(PlayerSymbol.Folder, Color.Rgb(201, 205, 210), Dp(56))); empty.AddView(emptyIcon, new LinearLayout.LayoutParams(Dp(60), Dp(60)));
+        var emptyTitle = Label("添加你的媒体", 19); emptyTitle.Gravity = GravityFlags.Center; emptyTitle.SetPadding(0, Dp(20), 0, Dp(8)); empty.AddView(emptyTitle);
+        var emptyDetail = Label("导入音视频进行加密，或打开已有的加密文件夹", 13, Muted); emptyDetail.Gravity = GravityFlags.Center; emptyDetail.SetPadding(0, 0, 0, Dp(16)); empty.AddView(emptyDetail);
+        empty.AddView(Button("打开文件夹", () => Pick(PickTree), true)); _emptyState = empty; listArea.AddView(empty, new FrameLayout.LayoutParams(-1, -1));
+        library.AddView(listArea, new LinearLayout.LayoutParams(-1, 0, 1)); _libraryPane.AddView(library, new FrameLayout.LayoutParams(-1, -1));
+        body.AddView(_playerPane, landscape ? new LinearLayout.LayoutParams(0, -1, 2) : new LinearLayout.LayoutParams(-1, 0, 1));
+        body.AddView(_libraryPane, landscape ? new LinearLayout.LayoutParams(0, -1, 1) : new LinearLayout.LayoutParams(-1, 0, 1));
+        root.AddView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        _miniPlayer = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _miniPlayer.SetGravity(GravityFlags.CenterVertical); _miniPlayer.SetPadding(Dp(18), 0, Dp(8), 0); _miniPlayer.SetBackgroundColor(Color.Rgb(255, 246, 236));
+        _miniTitle = Label(_currentSource?.DisplayName ?? "", 13); _miniTitle.SetSingleLine(true); _miniTitle.Ellipsize = TextUtils.TruncateAt.End; _miniPlayer.AddView(_miniTitle, new LinearLayout.LayoutParams(0, Dp(56), 1));
+        _miniToggle = IconButton(PlayerSymbol.Play, "播放或暂停", () => _playback?.Pause()); _miniPlayer.AddView(_miniToggle); _miniPlayer.Click += (_, _) => ShowPlayer(); root.AddView(_miniPlayer);
+        _progress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Visibility = ViewStates.Gone }; _progress.ProgressTintList = ColorStateList.ValueOf(Accent); root.AddView(_progress, new LinearLayout.LayoutParams(-1, Dp(3)));
+        _status = Label("就绪 · 文件保持加密", 11, Muted); _status.SetPadding(Dp(18), Dp(5), Dp(18), Dp(5)); _status.SetMaxLines(2);
+        var statusRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; statusRow.SetGravity(GravityFlags.CenterVertical);
+        _statusRow = statusRow;
+        statusRow.AddView(_status, new LinearLayout.LayoutParams(0, -2, 1)); _cancelTask = Button("取消", () => _operation?.Cancel()); _cancelTask.Visibility = ViewStates.Gone;
+        statusRow.AddView(_cancelTask, new LinearLayout.LayoutParams(Dp(72), Dp(48))); root.AddView(statusRow);
+        _navigation = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _navigation.SetBackgroundColor(Color.Rgb(250, 250, 250));
+        _navigation.AddView(NavigationButton("媒体库", PlayerSymbol.List, ShowLibrary, true), new LinearLayout.LayoutParams(0, Dp(64), 1));
+        _navigation.AddView(NavigationButton("浏览", PlayerSymbol.Folder, () => Pick(PickTree)), new LinearLayout.LayoutParams(0, Dp(64), 1));
+        _import = NavigationButton("导入加密", PlayerSymbol.Import, () => Pick(PickOriginal)); _navigation.AddView(_import, new LinearLayout.LayoutParams(0, Dp(64), 1)); root.AddView(_navigation);
+        SetContentView(root); oldVideo?.Dispose(); _wasPlaying = false; _adapter.SetQuery(_query); RefreshLibrary(); UpdatePresentation();
+        if (_operation is not null) { _import.Enabled = false; _progress.Visibility = ViewStates.Visible; }
+    }
+    private void BeginExport(MediaSource source)
+    {
+        if (_operation is not null) return; _exportSource = source;
+        var export = new Intent(Intent.ActionCreateDocument); export.AddCategory(Intent.CategoryOpenable); export.SetType("application/octet-stream"); export.PutExtra(Intent.ExtraTitle, source.DisplayName); export.AddFlags(ActivityFlags.GrantWriteUriPermission); StartActivityForResult(export, ExportCiphertext);
+    }
+    private void RefreshLibrary()
+    {
+        if (_emptyState is null) return; _libraryCount.Text = $"{_adapter.Count} 项";
+        _emptyState.Visibility = _adapter.Items.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
+        if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
+        UpdateTrackButtons();
+    }
+    private void ShowLibrary() { _playerExpanded = false; UpdatePresentation(); }
+    private void ShowPlayer() { if (_currentSource is null) return; _playerExpanded = true; _controlsVisible = true; UpdatePresentation(); }
+    public override void OnBackPressed()
+    {
+        if (_playerExpanded) ShowLibrary();
+        else if (OperatingSystem.IsAndroidVersionAtLeast(33)) FinishAfterTransition();
+        else base.OnBackPressed();
+    }
+    private void UpdateTrackButtons()
+    {
+        var index = _adapter.IndexOf(_currentSource?.Id);
+        _previous.Enabled = index > 0;
+        _next.Enabled = index >= 0 && index + 1 < _adapter.Count;
+    }
+    private void PlayAdjacent(int direction)
+    {
+        var index = _adapter.IndexOf(_currentSource?.Id);
+        var target = index + direction;
+        if (index >= 0 && target >= 0 && target < _adapter.Count) _ = Play(_adapter[target]);
+    }
+    private void UpdatePresentation()
+    {
+        _playerPane.Visibility = _playerExpanded ? ViewStates.Visible : ViewStates.Gone;
+        _libraryPane.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            var bars = WindowInsets.Type.SystemBars();
+            if (_playerExpanded) Window!.InsetsController?.Hide(bars);
+            else Window!.InsetsController?.Show(bars);
+        }
+        else Window!.DecorView.SystemUiFlags = _playerExpanded
+            ? SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky : 0;
+        foreach (var control in _playerControls) control.Visibility = _controlsVisible ? ViewStates.Visible : ViewStates.Gone;
+        if (_playerExpanded) _passwordRow.Visibility = ViewStates.Gone;
+        _statusRow.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
+        UpdateTrackButtons();
+        _miniPlayer.Visibility = !_playerExpanded && _currentSource is not null ? ViewStates.Visible : ViewStates.Gone;
+        _appBar.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
+        _navigation.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
+    }
+    private GradientDrawable Surface(Color fill, float radius = 5)
+    { var drawable = new GradientDrawable(); drawable.SetColor(fill); drawable.SetCornerRadius(Dp((int)radius)); return drawable; }
+    private Button Button(string label, Action action, bool primary = false)
+    {
+        var button = new Button(this) { Text = label, TextSize = 13 }; button.SetAllCaps(false);
+        button.SetPadding(Dp(16), 0, Dp(16), 0); button.SetMinWidth(0); button.SetMinimumWidth(0); button.SetMinimumHeight(Dp(48));
+        button.SetTextColor(primary ? Color.White : Ink); button.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Rgb(255, 219, 182)), Surface(primary ? Accent : Color.Transparent), null);
+        button.Click += (_, _) => action(); return button;
+    }
+    private ImageButton IconButton(PlayerSymbol symbol, string label, Action action, bool primary = false)
+    {
+        var button = new ImageButton(this) { ContentDescription = label }; button.SetPadding(Dp(13), Dp(13), Dp(13), Dp(13));
+        button.SetImageDrawable(new PlayerIcon(symbol, primary ? Color.White : Ink, Dp(22)));
+        button.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Rgb(255, 219, 182)), Surface(primary ? Accent : Color.Transparent, primary ? 24 : 5), null);
+        button.LayoutParameters = new LinearLayout.LayoutParams(Dp(48), Dp(48)); button.Click += (_, _) => action(); return button;
+    }
+    private Button NavigationButton(string text, PlayerSymbol symbol, Action action, bool selected = false)
+    {
+        var button = Button(text, action); button.TextSize = 11; button.SetTextColor(selected ? Accent : Muted);
+        var icon = new PlayerIcon(symbol, selected ? Accent : Muted, Dp(22)); icon.SetBounds(0, 0, Dp(22), Dp(22)); button.SetCompoundDrawables(null, icon, null, null); button.CompoundDrawablePadding = Dp(4); button.SetPadding(0, Dp(9), 0, Dp(5)); return button;
+    }
+    private TextView Label(string text, int size, Color? color = null)
+    { var view = new TextView(this) { Text = text, TextSize = size, Gravity = GravityFlags.CenterVertical }; view.SetTextColor(color ?? Ink); return view; }
+    private int Dp(int n) => (int)(n * Resources!.DisplayMetrics!.Density);
+
+    private void Pick(int request)
+    {
+        if (_operation is not null) return;
+        if (request == PickOriginal && (_passwordBox.Text?.Length ?? 0) < 8)
+        {
+            _passwordRow.Visibility = ViewStates.Visible; _status.Text = "先输入至少 8 位加密密码，再选择多选加密。"; _passwordBox.RequestFocus(); return;
+        }
+        var intent = new Intent(request == PickTree ? Intent.ActionOpenDocumentTree : Intent.ActionOpenDocument);
+        intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantPersistableUriPermission);
+        if (request != PickTree)
+        {
+            intent.AddCategory(Intent.CategoryOpenable); intent.SetType("*/*"); intent.PutExtra(Intent.ExtraAllowMultiple, true);
+            if (request == PickOriginal) intent.PutExtra(Intent.ExtraMimeTypes, new[] { "audio/*", "video/*" });
+        }
+        StartActivityForResult(intent, request);
+    }
+    protected override async void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (resultCode != Result.Ok || data is null || _operation is not null) return;
+        try
+        {
+            if (requestCode == ExportCiphertext && data.Data is { } output) { await Export(output); return; }
+            if (requestCode == PickTree && data.Data is { } tree)
+            {
+                await ScanFolder(tree, remember: true);
+            }
+            else
+            {
+                var uris = data.ClipData is { } clips ? Enumerable.Range(0, clips.ItemCount).Select(i => clips.GetItemAt(i)!.Uri!).ToArray() : data.Data is { } uri ? new[] { uri } : [];
+                if (requestCode == PickOriginal) await Import(uris);
+                else if (requestCode == PickEncrypted) Add(uris.Select(_documents.Encrypted));
+            }
+        }
+        catch (OperationCanceledException) { if (!_destroyed) _status.Text = "已取消。"; }
+        catch (Exception error) { Error(error); }
+    }
+    private void Add(IEnumerable<MediaSource> sources)
+    { var ids = _adapter.Items.Select(s => s.Id).ToHashSet(); foreach (var source in sources) if (ids.Add(source.Id)) _adapter.Items.Add(source); _adapter.NotifyDataSetChanged(); }
+
+    private async Task ScanFolder(Uri tree, bool remember)
+    {
+        using var op = new CancellationTokenSource(); _operation = op;
+        CancelPreviews(); _progress.Visibility = ViewStates.Visible;
+        try
+        {
+            if (remember) ContentResolver!.TakePersistableUriPermission(tree, ActivityFlags.GrantReadUriPermission);
+            var sources = await Task.Run(() => _documents.ScanTree(tree, true, op.Token)
+                .OrderBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.Id, StringComparer.Ordinal).ToList(), op.Token);
+            if (_destroyed) return;
+            if (remember)
+            {
+                var oldFolder = _preferences.LastFolder;
+                _preferences = _preferences with { LastFolder = tree.ToString() }; _preferences.Save(SettingsPath);
+                if (oldFolder != null && oldFolder != _preferences.LastFolder && Uri.Parse(oldFolder) is { } oldTree)
+                    try { ContentResolver!.ReleasePersistableUriPermission(oldTree, ActivityFlags.GrantReadUriPermission); } catch (Java.Lang.SecurityException) { }
+            }
+            _adapter.Items.Clear(); Add(sources); _status.Text = $"已扫描 {sources.Count} 项。输入密码解析。";
+        }
+        catch (OperationCanceledException) { if (!_destroyed) _status.Text = "已取消扫描。"; }
+        catch (Exception e) { if (!_destroyed) _status.Text = "无法读取文件夹，请在「浏览」中重新选择。" + e.Message; }
+        finally { _operation = null; if (!_destroyed) _progress.Visibility = ViewStates.Gone; }
+    }
+
+    private async Task Export(Uri output)
+    {
+        var source = _exportSource; _exportSource = null; if (source is null) return;
+        if (source.Id == output.ToString()) throw new IOException("请选择不同的导出位置。");
+        using var op = new CancellationTokenSource(); _operation = op;
+        try
+        {
+            _status.Text = "正在导出密文，不进行解密…";
+            using var input = source.Open();
+            using var destination = ContentResolver!.OpenOutputStream(output, "w") ?? throw new IOException("无法写入导出位置。");
+            await input.CopyToAsync(destination, 1024 * 1024, op.Token); await destination.FlushAsync(op.Token);
+            if (!_destroyed) _status.Text = "密文已导出，可复制到 Windows 用相同密码播放。";
+        }
+        finally { _operation = null; }
+    }
+
+    private async Task Import(Uri[] uris)
+    {
+        var password = (_passwordBox.Text ?? "").ToCharArray(); _passwordBox.Text = "";
+        if (password.Length < 8) { Array.Clear(password); _status.Text = "请先输入至少 8 位密码，再选择多选加密。"; return; }
+        using var op = new CancellationTokenSource(); _operation = op; CancelPreviews(); _progress.Visibility = ViewStates.Visible; _import.Enabled = false;
+        try
+        {
+            var inputs = uris.Select(_documents.Original).ToArray();
+            var progress = new Progress<BatchProgress>(p => { if (_destroyed) return; _progress.Progress = p.TotalBytes == 0 ? 0 : (int)(100 * p.CompletedBytes / p.TotalBytes); _status.Text = $"加密 {p.Index}/{p.Count} · {_progress.Progress}% · {p.Name}"; });
+            var results = await BatchEncryptor.RunAsync(inputs, Path.Combine(DataPath, "media"), password, progress, op.Token);
+            if (_destroyed) return; Add(results.Where(r => r.OutputPath is not null).Select(r => MediaSource.FromPath(r.OutputPath!)));
+            _status.Text = $"完成 {results.Count(r => r.Error is null)}/{results.Count} 项，原文件保留。";
+        }
+        finally { Array.Clear(password); _operation = null; if (!_destroyed) { _progress.Visibility = ViewStates.Gone; _import.Enabled = true; } }
+    }
+    private async Task Unlock()
+    {
+        if (_vlc is null || _operation is not null) return;
+        CancelPreviews(); _cache?.Dispose(); Array.Clear(_password); _password = (_passwordBox.Text ?? "").ToCharArray(); _passwordBox.Text = "";
+        if (_password.Length == 0) { _status.Text = "请输入文件密码。"; return; }
+        using var op = new CancellationTokenSource(); _operation = op;
+        try
+        {
+            var secret = _password; _cache = await Task.Run(() => new PreviewCache(Path.Combine(DataPath, "previews"), secret));
+            if (_destroyed) { _cache.Dispose(); return; }
+            _previews = new(_vlc, _cache); _adapter.NotifyDataSetChanged(); _status.Text = "可见项按需解析，点选播放。";
+            _passwordRow.Visibility = ViewStates.Gone;
+        }
+        catch (Exception error) { Error(error); }
+        finally { _operation = null; }
+    }
+    private void RequestPreview(MediaAdapter.Holder holder, MediaSource source)
+    {
+        if (_destroyed || _previews is null || _password.Length == 0 || _playback?.Player.IsPlaying == true) return;
+        _pending.RemoveAll(t => t.IsCompleted); var task = LoadPreview(holder, source); _pending.Add(task);
+    }
+    private async Task LoadPreview(MediaAdapter.Holder holder, MediaSource source)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_previewCts.Token, holder.Cancellation!.Token);
+        var token = linked.Token; var service = _previews!; var secret = _password;
+        try
+        {
+            var preview = await service.GetAsync(source, secret, token);
+            if (_destroyed || token.IsCancellationRequested || holder.SourceId != source.Id) return;
+            holder.Detail.Text = $"{Format(preview.DurationMs)} · {(preview.Kind == "audio" ? "音频" : "视频")} · {source.Size / 1048576.0:F1} MiB";
+            if (preview.Pixels.Length > 0)
+            {
+                var bitmap = Bitmap.CreateBitmap(preview.Width, preview.Height, Bitmap.Config.Argb8888!)!;
+                using var buffer = Java.Nio.ByteBuffer.Wrap(preview.Pixels)!; bitmap.CopyPixelsFromBuffer(buffer);
+                holder.Image.SetScaleType(ImageView.ScaleType.CenterCrop); holder.Image.SetImageBitmap(bitmap); holder.Bitmap = bitmap; System.Security.Cryptography.CryptographicOperations.ZeroMemory(preview.Pixels);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { if (!_destroyed && !token.IsCancellationRequested && holder.SourceId == source.Id) holder.Detail.Text = "密码不同、来源不支持定位或预览失败"; }
+    }
+    private async Task Play(MediaSource source)
+    {
+        if (_playback is null || _operation is not null) return;
+        if (_password.Length == 0) { _passwordRow.Visibility = ViewStates.Visible; _passwordBox.RequestFocus(); _status.Text = "请先输入密码并解锁。"; return; }
+        using var op = new CancellationTokenSource(); _operation = op; CancelPreviews();
+        try { _currentSource = source; _playingTitle.Text = _miniTitle.Text = source.DisplayName; ShowPlayer(); await _playback.PlayAsync(source, _password, op.Token); if (!_destroyed) _status.Text = source.DisplayName + " · 内部解密播放"; }
+        catch (Exception error) { _currentSource = null; ShowLibrary(); Error(error); }
+        finally { _operation = null; }
+    }
+    private async Task Stop() { if (_playback is not null) await _playback.StopAsync(); if (!_destroyed) { _currentSource = null; ShowLibrary(); _adapter.NotifyDataSetChanged(); } }
+    private void Tick()
+    {
+        if (_destroyed) return;
+        _cancelTask.Visibility = _operation is null ? ViewStates.Gone : ViewStates.Visible;
+        if (_playback is not null)
+        {
+            var playing = _playback.Player.IsPlaying;
+            if (_wasPlaying != playing)
+            {
+                _playToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Color.White, Dp(22)));
+                _miniToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Ink, Dp(22)));
+            }
+            if (_wasPlaying && !playing) _adapter.NotifyDataSetChanged();
+            _wasPlaying = playing;
+            if (_playerExpanded && _controlsVisible)
+            {
+                var position = Math.Clamp((int)(_playback.Player.Position * 1000), 0, 1000);
+                if (!_dragging && _seek.Progress != position) _seek.Progress = position;
+                var time = $"{Format(_playback.Player.Time)} / {Format(_playback.Player.Length)}";
+                if (_clock.Text != time) _clock.Text = time;
+            }
+            if (_playback.InputError is { } error) Error(error);
+        }
+        _handler.PostDelayed(Tick, 250);
+    }
+    private static string Format(long ms) => ms <= 0 ? "00:00" : TimeSpan.FromMilliseconds(ms).ToString(ms >= 3600000 ? @"hh\:mm\:ss" : @"mm\:ss");
+    private void CancelPreviews() { _previewCts.Cancel(); _previewCts.Dispose(); _previewCts = new(); }
+    private void Error(Exception e) { if (!_destroyed) _status.Text = e is System.Security.Cryptography.CryptographicException ? "密码错误或密文损坏。" : e.Message; }
+    public override void OnConfigurationChanged(Configuration config) { base.OnConfigurationChanged(config); CancelPreviews(); BuildLayout(); }
+    protected override void OnPause() { if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
+    protected override void OnDestroy()
+    {
+        _destroyed = true; _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
+    }
+    private async Task Shutdown()
+    {
+        while (_operation is not null) await Task.Delay(50);
+        await Task.WhenAll(_pending.ToArray());
+        if (_playback is not null) { await _playback.StopAsync(); _video.MediaPlayer = null; await _playback.DisposeAsync(); } _video.Dispose(); _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password); _handler.Dispose();
+    }
+}
