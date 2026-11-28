@@ -32,7 +32,7 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
         {
             var root = new LinearLayout(activity) { Orientation = Orientation.Horizontal }; root.SetGravity(GravityFlags.CenterVertical);
             root.SetPadding(Dp(18), Dp(10), Dp(6), Dp(10));
-            var check = new CheckBox(activity) { Clickable = false, Focusable = false }; root.AddView(check);
+            var check = new CheckBox(activity) { Focusable = false }; root.AddView(check);
             var background = new GradientDrawable(); background.SetColor(Color.Rgb(239, 240, 242)); background.SetCornerRadius(Dp(5));
             var image = new ImageView(activity) { Background = background, ClipToOutline = true }; image.SetScaleType(ImageView.ScaleType.CenterCrop);
             root.AddView(image, new LinearLayout.LayoutParams(Dp(104), Dp(64)));
@@ -43,24 +43,31 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
             var more = new ImageButton(activity) { ContentDescription = "导出加密文件", Background = null, Focusable = false };
             more.SetImageDrawable(new PlayerIcon(PlayerSymbol.Import, Color.Rgb(138, 143, 150), Dp(19))); more.SetPadding(Dp(14), Dp(14), Dp(14), Dp(14)); root.AddView(more, new LinearLayout.LayoutParams(Dp(48), Dp(48)));
             var created = new Holder(root, image, title, detail, more, check); more.Click += (_, _) => { if (created.Source is { } source) export?.Invoke(source); };
+            check.Click += (_, _) => { if (created.Source is { IsEncrypted: false } file && Selection is not null) export?.Invoke(file); };
             holder = created; root.Tag = holder;
         }
-        holder.Cancellation?.Cancel(); holder.Cancellation?.Dispose(); holder.Cancellation = new();
-        var item = _visible[position]; holder.Source = item;
+        var item = _visible[position];
+        bool reusePreview = ReferenceEquals(holder.Source, item) && holder.PreviewReady;
+        holder.Source = item;
         holder.Check.Visibility = Selection is not null && !item.IsEncrypted ? ViewStates.Visible : ViewStates.Gone;
         holder.Check.Checked = Selection?.Contains(item.Id) == true;
         holder.Action.Visibility = Selection is null ? ViewStates.Visible : ViewStates.Gone;
+        holder.Check.ContentDescription = $"选择 {item.DisplayName}";
+        holder.Action.SetImageDrawable(new PlayerIcon(item.IsEncrypted ? PlayerSymbol.Import : PlayerSymbol.Lock, Color.Rgb(95, 98, 105), Dp(19)));
+        holder.Action.ContentDescription = item.IsEncrypted ? "导出加密文件" : "加密此文件";
+        if (reusePreview) return holder.Root;
+        holder.Cancellation?.Cancel(); holder.Cancellation?.Dispose(); holder.Cancellation = new();
+        holder.PreviewReady = false;
         holder.Image.SetImageDrawable(new PlayerIcon(PlayerSymbol.Play, Color.Rgb(190, 195, 202), Dp(24))); holder.Image.SetScaleType(ImageView.ScaleType.CenterInside); holder.Bitmap?.Dispose(); holder.Bitmap = null;
         holder.SourceId = item.Id; holder.Title.Text = item.DisplayName;
         var kind = item.IsEncrypted ? "已加密" : "普通媒体 · 点按播放";
         holder.Detail.Text = item.Size >= 0 ? $"{kind} · {item.Size / 1048576.0:F1} MiB" : kind;
-        holder.Action.SetImageDrawable(new PlayerIcon(item.IsEncrypted ? PlayerSymbol.Import : PlayerSymbol.Lock, Color.Rgb(95, 98, 105), Dp(19)));
-        holder.Action.ContentDescription = item.IsEncrypted ? "导出加密文件" : "加密此文件";
         request(holder, item); return holder.Root;
     }
     private int Dp(int n) => (int)(n * activity.Resources!.DisplayMetrics!.Density);
     internal sealed class Holder(View root, ImageView image, TextView title, TextView detail, ImageButton action, CheckBox check) : Java.Lang.Object
     {
+        public bool PreviewReady { get; set; }
         public MediaSource? Source { get; set; }
         public CheckBox Check { get; } = check;
         public ImageButton Action { get; } = action;

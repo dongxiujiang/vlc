@@ -20,12 +20,21 @@ public sealed partial class MainActivity
         if (!_selecting)
         {
             if (!_adapter.Items.Any(s => !s.IsEncrypted)) { Pick(PickOriginal); return; }
-            _selecting = true; _adapter.Selection = _selected; _adapter.NotifyDataSetChanged();
-            _status.Text = "勾选要加密的文件，再点下方确认。"; return;
+            StartSelection([]); return;
         }
         var files = _adapter.Items.Where(s => !s.IsEncrypted && _selected.Contains(s.Id)).ToArray();
         if (files.Length == 0) { _status.Text = "请至少选择一个普通媒体文件。"; return; }
-        EndSelection(); AskEncryptionPassword(files);
+        AskEncryptionPassword(files);
+    }
+
+    private void StartSelection(IEnumerable<MediaSource> files)
+    {
+        _selecting = true;
+        _adapter.Selection = _selected;
+        var originals = files.Where(file => !file.IsEncrypted).ToArray();
+        foreach (var file in originals) _selected.Add(file.Id);
+        Add(originals);
+        _status.Text = "勾选列表中的文件，或点「添加文件」，选好后点「确认」。";
     }
 
     private void ToggleSelected(MediaSource file)
@@ -77,7 +86,7 @@ public sealed partial class MainActivity
         panel.AddView(Label(files.Length == 1 ? files[0].DisplayName : $"已选择 {files.Length} 个文件", 15));
         string target = output is null ? "各文件所在目录" : DocumentsContract.GetDocumentId(output) ?? "所选文件夹";
         panel.AddView(Label($"保存到：{target}，保留原文件。", 14));
-        var password = new EditText(this) { Hint = "设置文件密码（至少 8 个字符）", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword };
+        var password = new EditText(this) { Hint = "设置文件密码（至少 8 个字符）", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = Android.Views.ImportantForAutofill.NoExcludeDescendants };
         password.SetSingleLine(true); password.Text = new string(_draftPassword); Array.Clear(_draftPassword); _draftPassword = []; panel.AddView(password);
         var dialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
             .SetNegativeButton("取消", (_, _) => { })!
@@ -90,6 +99,7 @@ public sealed partial class MainActivity
             {
                 var secret = (password.Text ?? "").ToCharArray();
                 password.Text = "";
+                EndSelection();
                 try { await EncryptFiles(files, output, secret); }
                 catch (OperationCanceledException) { _status.Text = "已取消，已完成的文件已保留。"; }
                 catch (Exception error) { Error(error); }
@@ -163,7 +173,7 @@ public sealed partial class MainActivity
                     verified.Add(file);
                 }
                 catch (Exception e) when (e is IOException or ArgumentException or InvalidDataException or UnauthorizedAccessException
-                    or System.Security.Cryptography.CryptographicException or Java.Lang.SecurityException) { }
+                    or System.Security.Cryptography.CryptographicException or Java.IO.IOException or Java.Lang.RuntimeException) { }
             }
             return verified;
         }, token);

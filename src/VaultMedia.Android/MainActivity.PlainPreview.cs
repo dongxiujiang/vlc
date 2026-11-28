@@ -41,6 +41,7 @@ public sealed partial class MainActivity
                 }, token);
                 bitmap = preview.frame;
                 if (_destroyed || token.IsCancellationRequested || holder.SourceId != file.Id) return;
+                holder.PreviewReady = true;
                 holder.Detail.Text = $"{Format(preview.ms)} · 普通{(preview.video ? "视频" : "音频")}";
                 if (bitmap is not null)
                 {
