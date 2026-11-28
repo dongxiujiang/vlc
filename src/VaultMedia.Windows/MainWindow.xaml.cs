@@ -45,8 +45,9 @@ public partial class MainWindow : Window
     {
         try
         {
-            _vlc = await Task.Run(() => { LibVLCSharp.Shared.Core.Initialize(); return new LibVLC("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--avcodec-hw=any"); });
-            if (_closing) { _vlc.Dispose(); return; }
+            var vlc = await Task.Run(() => { LibVLCSharp.Shared.Core.Initialize(); return new LibVLC("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--avcodec-hw=any"); });
+            if (_closing) { vlc.Dispose(); return; }
+            _vlc = vlc;
             _playback = new(_vlc) { Preferences = _preferences }; Video.MediaPlayer = _playback.Player;
             _playback.Player.Volume = (int)Volume.Value; _ready = true; _timer.Start();
             if (_preferences.LastFolder is { } folder) await Scan(folder);
@@ -293,11 +294,21 @@ public partial class MainWindow : Window
     private void ShowError(Exception e) => Status.Text = e is CryptographicException ? "密码错误或密文损坏。" : e.Message;
     private async void WindowClosing(object? sender, CancelEventArgs e)
     {
-        if (_allowClose) return; e.Cancel = true; if (_closing) return; _closing = true; IsEnabled = false;
+        if (_allowClose) return;
+        e.Cancel = true;
+        if (_closing) return;
+        _closing = true;
+        IsEnabled = false;
         _timer.Stop(); _operation?.Cancel(); CancelPreviews();
         while (_operation is not null) await Task.Delay(50);
         await Task.WhenAll(_pending.ToArray());
         if (_playback is not null) { await _playback.StopAsync(); Video.MediaPlayer = null; await _playback.DisposeAsync(); } Video.Dispose();
-        _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password); _allowClose = true; Close();
+        _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password);
+        // WPF must finish processing the cancelled Closing event before the final Close.
+        await Dispatcher.InvokeAsync(() =>
+        {
+            _allowClose = true;
+            Close();
+        });
     }
 }
