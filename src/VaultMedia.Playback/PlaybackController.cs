@@ -14,7 +14,7 @@ public sealed class PlaybackController : IAsyncDisposable
     public bool HasMedia => _media is not null;
     public PlaybackController(LibVLC engine) { _vlc = engine; Player = new(engine) { EnableHardwareDecoding = true }; }
 
-    public async Task PlayAsync(MediaSource source, ReadOnlyMemory<char> password, CancellationToken token = default)
+    public async Task PlayAsync(MediaSource source, ReadOnlyMemory<char> password, CancellationToken token = default, long startTimeMs = 0)
     {
         await _gate.WaitAsync(token);
         try
@@ -27,6 +27,8 @@ public sealed class PlaybackController : IAsyncDisposable
             if (stream is EncryptedMediaStream encrypted) _input = new EncryptedMediaInput(encrypted);
             else { _plainStream = stream; _input = new StreamMediaInput(stream); }
             _media = new(_vlc, _input); _media.AddOption(":no-metadata-network-access");
+            if (startTimeMs > 0)
+                _media.AddOption(FormattableString.Invariant($":start-time={startTimeMs / 1000m}"));
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void Playing(object? s, EventArgs e) => started.TrySetResult();
             void Error(object? s, EventArgs e) => started.TrySetException(new IOException("播放引擎无法解码该媒体。"));

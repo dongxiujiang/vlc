@@ -44,6 +44,25 @@ try
             controller.Skip(1); await Until(() => Math.Abs(controller.Player.Time - 16000) < 450, TimeSpan.FromSeconds(4));
         }
     });
+    foreach (var file in new[] { MediaSource.FromPath(args[0]) with { IsEncrypted = false }, source })
+    {
+        await Test($"reopens {(file.IsEncrypted ? "encrypted" : "plain")} media at the selected time after EOF", async () =>
+        {
+            await using var controller = new PlaybackController(engine);
+            controller.Player.EnableHardwareDecoding = false;
+            await controller.PlayAsync(file, password.AsMemory());
+            await Until(() => controller.Player.IsSeekable && controller.Player.Length > 0, TimeSpan.FromSeconds(5));
+            var length = controller.Player.Length;
+            controller.Player.Time = length - 1400;
+            await Until(() => controller.Player.State == VLCState.Ended, TimeSpan.FromSeconds(7));
+            long target = length / 3;
+            await controller.PlayAsync(file, password.AsMemory(), startTimeMs: target);
+            await Until(() => controller.Player.Time >= target && controller.Player.Time < target + 2000, TimeSpan.FromSeconds(3));
+            var resumed = controller.Player.Time;
+            await Until(() => controller.Player.Time > resumed + 500, TimeSpan.FromSeconds(3));
+            Assert(controller.Player.IsPlaying && controller.InputError is null, "replay failed to advance");
+        });
+    }
     await Test("thumbnail decodes to memory and encrypted cache serves the next request", async () =>
     {
         using var cache = new PreviewCache(Path.Combine(root, "previews"), password); var previews = new PreviewService(engine, cache);

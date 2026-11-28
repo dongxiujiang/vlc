@@ -39,6 +39,35 @@ public static class BatchEncryptor
             return (IReadOnlyList<BatchItemResult>)results;
         }, cancellationToken);
     }
+    public static void VerifyAndDeleteOriginal(MediaSource original, MediaSource saved, ReadOnlySpan<char> secret,
+        Action<MediaSource> delete, CancellationToken token)
+    {
+        if (original.IsEncrypted || !saved.IsEncrypted || original.Id == saved.Id)
+            throw new IOException("无法确认源文件身份。");
+        token.ThrowIfCancellationRequested();
+        // Reopen the final document, authenticate every encrypted chunk and compare to the current original.
+        using (var decoded = new EncryptedMediaStream(saved.Open(), secret))
+        using (var source = original.Open())
+        {
+            var actual = new byte[65536]; var expected = new byte[65536];
+            try
+            {
+                int count;
+                while ((count = decoded.Read(actual)) != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (source.ReadAtLeast(expected.AsSpan(0, count), count, false) != count ||
+                        !actual.AsSpan(0, count).SequenceEqual(expected.AsSpan(0, count)))
+                        throw new IOException("副本与当前源文件内容不同，已保留源文件。");
+                }
+                if (source.ReadByte() != -1) throw new IOException("源文件已变化，已保留源文件。");
+            }
+            finally { Array.Clear(actual); Array.Clear(expected); }
+        }
+        token.ThrowIfCancellationRequested();
+        delete(original);
+    }
+
     private static long CountBytes(Stream input, CancellationToken token)
     {
         var buffer = new byte[65536];

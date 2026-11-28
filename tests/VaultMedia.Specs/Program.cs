@@ -35,6 +35,24 @@ try
         }
         Throws<InvalidDataException>(() => { using var reader = new EncryptedMediaStream(path, password); });
     });
+    await Test("source deletion requires a complete authenticated match and an active request", () =>
+    {
+        byte[] data = RandomNumberGenerator.GetBytes(chunk * 2 + 11);
+        string output = Encrypt(data);
+        var saved = MediaSource.FromPath(output);
+        var original = new MediaSource("ordinary", "source.mp4", data.Length, () => new MemoryStream(data)) { IsEncrypted = false };
+        int deletes = 0;
+        void Delete(MediaSource file) { Assert(file == original, "wrong source"); deletes++; }
+        BatchEncryptor.VerifyAndDeleteOriginal(original, saved, password, Delete, default);
+        data[^1] ^= 1;
+        Throws<IOException>(() => BatchEncryptor.VerifyAndDeleteOriginal(original, saved, password, Delete, default));
+        data[^1] ^= 1;
+        Throws<OperationCanceledException>(() => BatchEncryptor.VerifyAndDeleteOriginal(original, saved, password, Delete, new CancellationToken(true)));
+        Throws<CryptographicException>(() => BatchEncryptor.VerifyAndDeleteOriginal(original, saved, "incorrect-password", Delete, default));
+        byte[] bytes = File.ReadAllBytes(output); bytes[^1] ^= 1; File.WriteAllBytes(output, bytes);
+        Throws<CryptographicException>(() => BatchEncryptor.VerifyAndDeleteOriginal(original, saved, password, Delete, default));
+        Assert(deletes == 1, "deletion must only run on verified success");
+    });
     await Test("wrong password rejected, including empty input", () =>
     {
         foreach (var n in new[] { 0, 42 }) { var path = Encrypt(new byte[n]); Throws<CryptographicException>(() => { using var s = new EncryptedMediaStream(path, "incorrect-password"); }); }

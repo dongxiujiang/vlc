@@ -14,7 +14,8 @@ namespace VaultMedia.AndroidClient;
 
 public sealed partial class MainActivity
 {
-    private long _hideAt, _swipeStart;
+    private long _hideAt, _swipeStart, _knownLength;
+    private long? _restartTarget;
     private TextView _seekHint = null!;
     private float _touchX, _touchY;
     private bool _horizontal, _vertical;
@@ -76,6 +77,30 @@ public sealed partial class MainActivity
         }
     }
 
+    private bool AtEnd => _playback?.Player.State == VLCState.Ended;
+    private long MediaLength => _playback?.Player.Length is > 0 and var duration ? duration : _knownLength;
+    private bool CanSeek => MediaLength > 0 && (_restartTarget.HasValue || AtEnd || _playback?.Player.IsSeekable == true);
+
+    private void SeekTo(long target)
+    {
+        if (_currentSource is null || MediaLength <= 0) return;
+        target = Math.Clamp(target, 0, MediaLength - 1);
+        if (_restartTarget.HasValue && _operation is not null) { _restartTarget = target; return; }
+        if (!CanSeek || _operation is not null) return;
+        if (AtEnd)
+        {
+            _restartTarget = target;
+            _ = Play(_currentSource, target);
+        }
+        else _playback!.Player.Time = target;
+    }
+
+    private void TogglePlayback()
+    {
+        if (AtEnd) SeekTo(0);
+        else _playback?.Pause();
+    }
+
     private void BuildPlayer()
     {
         _playerPane = new FrameLayout(this);
@@ -120,11 +145,11 @@ public sealed partial class MainActivity
         _seek.ProgressChanged += (_, e) =>
         {
             if (e.FromUser && _playback is not null)
-                _elapsed.Text = Format((long)(_playback.Player.Length * (e.Progress / 1000d)));
+                _elapsed.Text = Format((long)(MediaLength * (e.Progress / 1000d)));
         };
         _seek.StopTrackingTouch += (_, _) =>
         {
-            if (_playback?.Player.IsSeekable == true) _playback.Player.Position = _seek.Progress / 1000f;
+            SeekTo((long)(MediaLength * (_seek.Progress / 1000d)));
             _dragging = false; SetControls(true);
         };
         bottom.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(26)));
@@ -132,7 +157,7 @@ public sealed partial class MainActivity
         row.SetGravity(GravityFlags.Center);
         _previous = PlayerButton(PlayerSymbol.Previous, "上一项", () => PlayAdjacent(-1));
         _next = PlayerButton(PlayerSymbol.Next, "下一项", () => PlayAdjacent(1));
-        _playToggle = PlayerButton(PlayerSymbol.Play, "播放或暂停", () => { _playback?.Pause(); SetControls(true); });
+        _playToggle = PlayerButton(PlayerSymbol.Play, "播放或暂停", () => { TogglePlayback(); SetControls(true); });
         var ring = Surface(Color.Transparent, 24); ring.SetStroke(Dp(2), Color.White);
         _playToggle.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Argb(90,255,255,255)), ring, null);
         row.AddView(_previous); row.AddView(_playToggle); row.AddView(_next);
@@ -167,6 +192,7 @@ public sealed partial class MainActivity
 
     private void TickPlayer(bool playing)
     {
+        if (_playback!.Player.Length is > 0 and var durationMs) _knownLength = durationMs;
         if (!_controlsVisible || _dragging) return;
         if (playing && SystemClock.UptimeMillis() >= _hideAt)
         {
@@ -174,10 +200,18 @@ public sealed partial class MainActivity
             return;
         }
         var player = _playback!.Player;
-        _seek.Enabled = player.IsSeekable && player.Length > 0;
-        int position = Math.Clamp((int)(player.Position * 1000), 0, 1000);
+        if (_restartTarget is { } target)
+        {
+            // Opening an encrypted stream may briefly leave VLC reporting the previous EOF.
+            _seek.Enabled = true;
+            _seek.Progress = (int)(1000d * target / Math.Max(MediaLength, 1));
+            _elapsed.Text = Format(target);
+            return;
+        }
+        _seek.Enabled = CanSeek;
+        int position = AtEnd ? 1000 : Math.Clamp((int)(player.Position * 1000), 0, 1000);
         if (_seek.Progress != position) _seek.Progress = position;
-        var elapsed = Format(player.Time); var duration = Format(player.Length);
+        var elapsed = Format(AtEnd ? MediaLength : player.Time); var duration = Format(MediaLength);
         if (_elapsed.Text != elapsed) _elapsed.Text = elapsed;
         if (_duration.Text != duration) _duration.Text = duration;
     }
@@ -191,7 +225,7 @@ public sealed partial class MainActivity
         {
             case MotionEventActions.Down:
                 CancelScrub(); _touchX = motion.GetX(); _touchY = motion.GetY();
-                _swipeStart = Math.Max(0, _playback?.Player.Time ?? 0);
+                _swipeStart = _restartTarget ?? (AtEnd ? MediaLength : Math.Max(0, _playback?.Player.Time ?? 0));
                 break;
             case MotionEventActions.Move:
                 if (!_horizontal && !_vertical && Math.Max(Math.Abs(dx), Math.Abs(dy)) > ViewConfiguration.Get(this)!.ScaledTouchSlop)
@@ -199,20 +233,20 @@ public sealed partial class MainActivity
                     _horizontal = Math.Abs(dx) > Math.Abs(dy);
                     _vertical = !_horizontal;
                 }
-                if (_horizontal && _playback?.Player.IsSeekable == true && _playback.Player.Length > 0)
+                if (_horizontal && CanSeek)
                 {
                     _dragging = true;
                     long target = SwipeTime(dx, view.Width);
-                    _seekHint.Text = $"{Format(target)} / {Format(_playback.Player.Length)}";
+                    _seekHint.Text = $"{Format(target)} / {Format(MediaLength)}";
                     _seekHint.Visibility = ViewStates.Visible;
                     _elapsed.Text = Format(target);
-                    _seek.Progress = (int)(1000d * target / _playback.Player.Length);
+                    _seek.Progress = (int)(1000d * target / MediaLength);
                 }
                 break;
             case MotionEventActions.Up:
-                if (_dragging && _playback?.Player.IsSeekable == true)
+                if (_dragging && CanSeek)
                 {
-                    _playback.Player.Time = SwipeTime(dx, view.Width);
+                    SeekTo(SwipeTime(dx, view.Width));
                     SetControls(true);
                 }
                 else if (!_horizontal && !_vertical) view.PerformClick();
@@ -227,7 +261,7 @@ public sealed partial class MainActivity
 
     private long SwipeTime(float dx, int width)
     {
-        long length = _playback!.Player.Length;
+        long length = MediaLength;
         double window = Math.Min(length, 120_000);
         return Math.Clamp(_swipeStart + (long)(dx * window / Math.Max(1, width)), 0, Math.Max(0, length - 1));
     }
@@ -261,7 +295,7 @@ public sealed partial class MainActivity
                         _preferences.Save(SettingsPath);
                     })!.Show();
                     break;
-                case 2: _playback?.Skip(-1); break;
+                case 2: SeekTo(_preferences.SeekTarget(AtEnd ? MediaLength : _playback!.Player.Time, MediaLength, -1)); break;
                 case 3: _playback?.Skip(1); break;
                 case 4: _ = Stop(); break;
             }

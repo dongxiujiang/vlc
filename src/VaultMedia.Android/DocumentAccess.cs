@@ -66,6 +66,13 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             throw;
         }
     }
+    public void DeleteOriginal(MediaSource original)
+    {
+        var uri = Uri.Parse(original.Id);
+        if (uri?.Scheme != "content" || !DocumentsContract.DeleteDocument(resolver, uri))
+            throw new IOException("存储服务未允许删除源文件。");
+    }
+
     private string AvailableDocumentName(Uri directory, string name, CancellationToken token)
     {
         var children = DocumentsContract.BuildChildDocumentsUriUsingTree(directory, DocumentsContract.GetDocumentId(directory)!)!;

@@ -132,7 +132,7 @@ public sealed partial class MainActivity : Activity
 
         _miniPlayer = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _miniPlayer.SetGravity(GravityFlags.CenterVertical); _miniPlayer.SetPadding(Dp(18), 0, Dp(8), 0); _miniPlayer.SetBackgroundColor(Color.Rgb(255, 246, 236));
         _miniTitle = Label(_currentSource?.DisplayName ?? "", 13); _miniTitle.SetSingleLine(true); _miniTitle.Ellipsize = TextUtils.TruncateAt.End; _miniPlayer.AddView(_miniTitle, new LinearLayout.LayoutParams(0, Dp(56), 1));
-        _miniToggle = IconButton(PlayerSymbol.Play, "播放或暂停", () => _playback?.Pause()); _miniPlayer.AddView(_miniToggle); _miniPlayer.Click += (_, _) => ShowPlayer(); root.AddView(_miniPlayer);
+        _miniToggle = IconButton(PlayerSymbol.Play, "播放或暂停", TogglePlayback); _miniPlayer.AddView(_miniToggle); _miniPlayer.Click += (_, _) => ShowPlayer(); root.AddView(_miniPlayer);
         _progress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Visibility = ViewStates.Gone }; _progress.ProgressTintList = ColorStateList.ValueOf(Accent); root.AddView(_progress, new LinearLayout.LayoutParams(-1, Dp(3)));
         _status = Label("点按媒体播放，或点「多选加密」选择文件。", 11, Muted); _status.SetPadding(Dp(18), Dp(5), Dp(18), Dp(5)); _status.SetMaxLines(2);
         var statusRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; statusRow.SetGravity(GravityFlags.CenterVertical);
@@ -250,7 +250,7 @@ public sealed partial class MainActivity : Activity
         if (_operation is not null) return;
         var intent = new Intent(request == PickTree ? Intent.ActionOpenDocumentTree : Intent.ActionOpenDocument);
         intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantPersistableUriPermission);
-        if (request == PickTree) intent.AddFlags(ActivityFlags.GrantWriteUriPermission);
+        intent.AddFlags(ActivityFlags.GrantWriteUriPermission);
         if (request != PickTree)
         {
             intent.AddCategory(Intent.CategoryOpenable); intent.SetType("*/*"); intent.PutExtra(Intent.ExtraAllowMultiple, true);
@@ -268,7 +268,7 @@ public sealed partial class MainActivity : Activity
             if (requestCode == PickOutput && data.Data is { } folder)
             {
                 var inputs = _choosingOutput; _choosingOutput = [];
-                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _passwordOutput);
+                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _passwordOutput, _deleteOutput);
                 return;
             }
             if (requestCode == PickTree && data.Data is { } tree)
@@ -410,7 +410,7 @@ public sealed partial class MainActivity : Activity
         catch (OperationCanceledException) { }
         catch (Exception) { if (!_destroyed && !token.IsCancellationRequested && holder.SourceId == source.Id) holder.Detail.Text = "密码不同、来源不支持定位或预览失败"; }
     }
-    private async Task Play(MediaSource source)
+    private async Task Play(MediaSource source, long startTimeMs = 0)
     {
         if (_playback is null || _operation is not null) return;
         if (source.IsEncrypted && !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted))
@@ -422,6 +422,7 @@ public sealed partial class MainActivity : Activity
         using var op = new CancellationTokenSource(); _operation = op; CancelPreviews();
         try
         {
+            if (_currentSource?.Id != source.Id) _knownLength = 0;
             _videoGeometryKnown = false;
             _currentSource = source;
             _playingTitle.Text = _miniTitle.Text = source.DisplayName;
@@ -430,11 +431,12 @@ public sealed partial class MainActivity : Activity
             // Release it before the foreground player opens the selected media.
             await Task.WhenAll(_pending.ToArray());
             op.Token.ThrowIfCancellationRequested();
-            await _playback.PlayAsync(source, _password, op.Token);
+            await _playback.PlayAsync(source, _password, op.Token, startTimeMs);
+            if (_restartTarget is { } latest && latest != startTimeMs) _playback.Player.Time = latest;
             if (!_destroyed) _status.Text = source.DisplayName + (source.IsEncrypted ? " · 内部解密播放" : " · 正在播放");
         }
         catch (Exception error) { _currentSource = null; ShowLibrary(); Error(error); }
-        finally { _operation = null; }
+        finally { _restartTarget = null; _operation = null; }
     }
     private async Task Stop() { if (_playback is not null) await _playback.StopAsync(); if (!_destroyed) { _currentSource = null; ShowLibrary(); } }
     private void Tick()
