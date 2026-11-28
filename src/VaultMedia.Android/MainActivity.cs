@@ -283,7 +283,7 @@ public sealed partial class MainActivity : Activity
             if (requestCode == PickOutput && data.Data is { } folder)
             {
                 var inputs = _choosingOutput; _choosingOutput = [];
-                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _passwordOutput, _deleteOutput);
+                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _passwordOutput, _deleteOutput, _outputWorkers);
                 return;
             }
             if (requestCode == PickTree && data.Data is { } tree)

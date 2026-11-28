@@ -9,9 +9,43 @@ try
 {
     if (args.Contains("--large-batch"))
     {
-        await LargeBatch.Run(root);
+        await LargeBatch.Run(root, args.Contains("--parallel"));
         return 0;
     }
+    await TestAsync("file workers overlap, refill a finished slot, and join siblings on cancellation", async () =>
+    {
+        var files = Enumerable.Range(0, 4).Select(n => new MediaSource(n.ToString(), $"{n}.mp4", 100, () => Stream.Null)).ToArray();
+        var started = files.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        var release = files.Select(_ => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        using var cancel = new CancellationTokenSource();
+        var batch = FileBatchScheduler.RunAsync(files, 2, _ => long.MaxValue, i =>
+        {
+            started[i].SetResult(); return release[i].Task;
+        }, cancel.Token);
+        Assert(started[0].Task.IsCompleted && started[1].Task.IsCompleted && !started[2].Task.IsCompleted, "wrong starting width");
+        release[1].SetResult(true);
+        await started[2].Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel(); release[2].SetResult(true);
+        Assert(!batch.IsCompleted, "batch released active sibling");
+        release[0].SetResult(true);
+        try { await batch; throw new Exception("Expected cancellation"); } catch (OperationCanceledException) { }
+        Assert(!started[3].Task.IsCompleted, "started after cancellation");
+    });
+    await TestAsync("limited space serializes work and output failure stops the remaining queue", async () =>
+    {
+        var source = new MediaSource("a", "a.mp4", 1000, () => Stream.Null);
+        var files = Enumerable.Repeat(source, 4).ToArray();
+        var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        var batch = FileBatchScheduler.RunAsync(files, 4, _ => MediaEncryptor.GetEncryptedLength(1000), i =>
+        {
+            calls++; return i == 0 ? first.Task : Task.FromResult(false);
+        }, default);
+        Assert(calls == 1, "overcommitted space");
+        first.SetResult(true);
+        await batch;
+        Assert(calls == 2, "did not stop on failure");
+    });
     foreach (var length in new[] { 0, 1, chunk - 1, chunk, chunk + 1, chunk * 5 + 67 })
         await Test($"round trip / random / cross-block reads: {length}", () =>
         {

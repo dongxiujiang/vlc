@@ -3,7 +3,7 @@ using VaultMedia.Library;
 
 internal static class LargeBatch
 {
-    public static async Task Run(string root)
+    public static async Task Run(string root, bool parallel)
     {
         const long boundary = 1L << 31;
         const string password = "large-regression-password";
@@ -13,11 +13,28 @@ internal static class LargeBatch
             var name = $"sample-{index}.mp4";
             return new MediaSource(name, name, length, () => new SampleStream(length, index)) { IsEncrypted = false };
         }).ToArray();
+        if (parallel)
+        {
+            int verifiedCount = 0;
+            await FileBatchScheduler.RunAsync(sources, 8, _ => long.MaxValue, i => Task.Run(() =>
+            {
+                var source = sources[i];
+                string path = Path.Combine(root, BatchEncryptor.EncryptedName(source.DisplayName));
+                using (var input = source.Open()) MediaEncryptor.EncryptStream(input, source.Size, path, password);
+                Verify(i, path);
+                Interlocked.Increment(ref verifiedCount);
+                return true;
+            }), default);
+            if (verifiedCount != sources.Length) throw new Exception("Incomplete parallel batch");
+            return;
+        }
         var results = await BatchEncryptor.RunAsync(sources, root, password.AsMemory());
         if (results.Count != sources.Length) throw new Exception("Incomplete batch");
         for (int i = 0; i < results.Count; i++)
+            Verify(i, results[i].OutputPath ?? throw new IOException(results[i].Error));
+
+        void Verify(int i, string path)
         {
-            var path = results[i].OutputPath ?? throw new IOException(results[i].Error);
             var source = sources[i];
             var saved = MediaSource.FromPath(path);
             if (saved.Size != MediaEncryptor.GetEncryptedLength(source.Size)) throw new Exception("Encoded length");

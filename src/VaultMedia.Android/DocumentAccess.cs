@@ -8,6 +8,7 @@ namespace VaultMedia.AndroidClient;
 
 internal sealed class DocumentAccess(ContentResolver resolver)
 {
+    private readonly object _outputNames = new();
     public MediaSource Media(Uri uri)
     {
         var (name, size) = Describe(uri);
@@ -60,7 +61,7 @@ internal sealed class DocumentAccess(ContentResolver resolver)
         long required = MediaEncryptor.GetEncryptedLength(length);
         if (AvailableBytes(directory) is long free && free < required)
             throw new IOException($"目标空间不足，本文件需要 {required / 1073741824d:F2} GiB，可用 {free / 1073741824d:F2} GiB。");
-        var name = AvailableDocumentName(directory, BatchEncryptor.EncryptedName(file.DisplayName), token);
+        var name = BatchEncryptor.EncryptedName(file.DisplayName);
         Uri Create(string displayName) => DocumentsContract.CreateDocument(resolver, directory, "application/octet-stream", displayName)
             ?? throw new IOException("无法在所选目录创建加密文件。");
         var output = Create($"vaultmedia-{Guid.NewGuid():N}.partial");
@@ -71,7 +72,7 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             if (!canRename)
             {
                 if (!DocumentsContract.DeleteDocument(resolver, output)) throw new IOException("无法清理输出目录中的临时文件。");
-                output = Create(name);
+                lock (_outputNames) output = Create(AvailableDocumentName(directory, name, token));
                 if (!Describe(output).Name.EndsWith(".dx", StringComparison.OrdinalIgnoreCase))
                     throw new IOException("目标目录无法创建 .dx 文件。");
             }
@@ -93,7 +94,11 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             using (var written = OpenDocument(output, true))
                 if (written.Length != required) throw new IOException("写入的密文长度异常，源文件已保留。");
             if (canRename)
-                output = DocumentsContract.RenameDocument(resolver, output, name) ?? throw new IOException("密文已写入，但未能完成命名。");
+            {
+                lock (_outputNames)
+                    output = DocumentsContract.RenameDocument(resolver, output, AvailableDocumentName(directory, name, token))
+                        ?? throw new IOException("密文已写入，但未能完成命名。");
+            }
             var saved = Media(output);
             if (!saved.IsEncrypted) throw new IOException("目标目录未保留 .dx 后缀。");
             return saved with { ParentId = directory.ToString() };

@@ -62,10 +62,12 @@ public sealed partial class MainActivity
     private MediaSource[] _choosingOutput = [];
     private char[] _draftPassword = [];
     private bool _passwordOutput, _deleteOutput;
+    private int _outputWorkers;
+    private static int DeviceWorkerLimit => Math.Max(1, Java.Lang.Runtime.GetRuntime()!.AvailableProcessors());
 
-    private void ChooseOutput(MediaSource[] files, bool deleteOriginal)
+    private void ChooseOutput(MediaSource[] files, bool deleteOriginal, int workers)
     {
-        _choosingOutput = files; _deleteOutput = deleteOriginal;
+        _choosingOutput = files; _deleteOutput = deleteOriginal; _outputWorkers = workers;
         var intent = new Intent(Intent.ActionOpenDocumentTree);
         intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
         if (_preferences.LastFolder is { } folder)
@@ -73,14 +75,14 @@ public sealed partial class MainActivity
         StartActivityForResult(intent, PickOutput);
     }
 
-    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false, bool deleteOriginal = false)
+    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false, bool deleteOriginal = false, int workers = 0)
     {
         if (files.Any(s => s.IsEncrypted)) { _status.Text = "请选择尚未加密的音视频文件。"; return; }
         // A single-document grant cannot authorize writing to its siblings.
         if (output is null && files.Any(s => s.ParentId is null))
         {
             _status.Text = "请选择保存加密副本的文件夹。";
-            _passwordOutput = usePassword; ChooseOutput(files, deleteOriginal);
+            _passwordOutput = usePassword; ChooseOutput(files, deleteOriginal, workers);
             return;
         }
         var panel = new LinearLayout(this) { Orientation = Orientation.Vertical };
@@ -93,6 +95,20 @@ public sealed partial class MainActivity
             long bytes = files.Sum(file => MediaEncryptor.GetEncryptedLength(file.Size));
             panel.AddView(Label($"预计生成 {bytes / 1073741824d:F2} GiB 密文。保留源文件时需预留这部分空间。", 13));
         }
+        if (files.Length > 1)
+        {
+            var count = Math.Min(DeviceWorkerLimit, files.Length);
+            var picker = new Spinner(this) { ContentDescription = "同时处理文件数" };
+            var choices = Enumerable.Range(1, count).Select(n => $"同时处理 {n} 个文件")
+                .Prepend($"自动（性能优先，最多同时处理 {count} 个文件）").ToArray();
+            var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, choices);
+            adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+            picker.Adapter = adapter;
+            workers = Math.Clamp(workers, 0, count);
+            picker.SetSelection(workers);
+            picker.ItemSelected += (_, e) => workers = e.Position;
+            panel.AddView(picker);
+        }
         var remove = new CheckBox(this) { Text = "加密成功后删除源文件", Checked = deleteOriginal };
         panel.AddView(remove);
         if (!usePassword && ActiveBinding is { } binding)
@@ -101,15 +117,15 @@ public sealed partial class MainActivity
             panel.AddView(manual);
             var biometricDialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
                 .SetNegativeButton("取消", (_, _) => { })!
-                .SetNeutralButton("更改目录", (_, _) => { _passwordOutput = false; ChooseOutput(files, remove.Checked); })!
+                .SetNeutralButton("更改目录", (_, _) => { _passwordOutput = false; ChooseOutput(files, remove.Checked, workers); })!
                 .SetPositiveButton("指纹确认加密", async (_, _) =>
                 {
                     var secret = await ReadFingerprint(binding);
                     if (_destroyed) { if (secret is not null) Array.Clear(secret); return; }
-                    if (secret is null) { AskEncryptionPassword(files, output, true, remove.Checked); return; }
-                    await EncryptConfirmed(files, output, secret, remove.Checked);
+                    if (secret is null) { AskEncryptionPassword(files, output, true, remove.Checked, workers); return; }
+                    await EncryptConfirmed(files, output, secret, remove.Checked, workers);
                 })!.Create()!;
-            manual.Click += (_, _) => { biometricDialog.Dismiss(); AskEncryptionPassword(files, output, true, remove.Checked); };
+            manual.Click += (_, _) => { biometricDialog.Dismiss(); AskEncryptionPassword(files, output, true, remove.Checked, workers); };
             biometricDialog.Show();
             return;
         }
@@ -120,13 +136,13 @@ public sealed partial class MainActivity
             .SetNeutralButton("更改目录", (_, _) =>
             {
                 Array.Clear(_draftPassword); _draftPassword = (password.Text ?? "").ToCharArray();
-                password.Text = ""; _passwordOutput = true; ChooseOutput(files, remove.Checked);
+                password.Text = ""; _passwordOutput = true; ChooseOutput(files, remove.Checked, workers);
             })!
             .SetPositiveButton("确认加密", async (_, _) =>
             {
                 var secret = (password.Text ?? "").ToCharArray();
                 password.Text = "";
-                await EncryptConfirmed(files, output, secret, remove.Checked);
+                await EncryptConfirmed(files, output, secret, remove.Checked, workers);
             })!.Create()!;
         dialog.Show();
         var confirm = dialog.GetButton((int)DialogButtonType.Positive)!;
@@ -134,16 +150,16 @@ public sealed partial class MainActivity
         password.TextChanged += (_, _) => confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
     }
 
-    private async Task EncryptConfirmed(MediaSource[] files, Uri? output, char[] secret, bool deleteOriginal)
+    private async Task EncryptConfirmed(MediaSource[] files, Uri? output, char[] secret, bool deleteOriginal, int workers)
     {
         EndSelection();
-        try { await EncryptFiles(files, output, secret, deleteOriginal); }
+        try { await EncryptFiles(files, output, secret, deleteOriginal, workers); }
         catch (OperationCanceledException) { if (!_destroyed) _status.Text = "已取消，已完成的文件已保留。"; }
         catch (Exception error) { if (!_destroyed) Error(error); }
         finally { Array.Clear(secret); }
     }
 
-    private async Task EncryptFiles(MediaSource[] files, Uri? output, char[] secret, bool deleteOriginal)
+    private async Task EncryptFiles(MediaSource[] files, Uri? output, char[] secret, bool deleteOriginal, int workers)
     {
         if (_operation is not null) return;
         if (!deleteOriginal && files.All(f => f.Size >= 0))
@@ -168,47 +184,80 @@ public sealed partial class MainActivity
         Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
         int done = 0, attempted = 0, failed = 0, deleted = 0;
         string? firstError = null;
-        try
+        var active = new SortedDictionary<int, (bool Verify, int Percent)>();
+        Uri Destination(MediaSource source) => output ?? Uri.Parse(source.ParentId!)!;
+
+        void UpdateProgress()
         {
-            _progress.Progress = 0;
-            for (int filesIndex = 0; filesIndex < files.Length; filesIndex++)
+            if (_destroyed || _operation != op || active.Count == 0) return;
+            int finished = attempted - active.Count;
+            int progress = active.Values.Sum(p => deleteOriginal ? (p.Verify ? 50 : 0) + p.Percent / 2 : p.Percent);
+            _progress.Progress = (int)((100L * finished + progress) / files.Length);
+            _status.Text = $"处理中 {active.Count} 个 · 已结束 {finished}/{files.Length}　" +
+                string.Join("　", active.Select(p => $"#{p.Key + 1} {(p.Value.Verify ? "校验" : "加密")}{p.Value.Percent}%"));
+        }
+
+        async Task<bool> ProcessFile(int index)
+        {
+            var file = files[index];
+            var dest = Destination(file);
+            attempted++;
+            active.Add(index, (false, 0));
+            UpdateProgress();
+            IProgress<EncryptionProgress> Report(bool verify) => new Progress<EncryptionProgress>(p =>
             {
-                var file = files[filesIndex];
-                op.Token.ThrowIfCancellationRequested();
-                _status.Text = $"正在加密 {filesIndex + 1}/{files.Length}：{file.DisplayName}";
-                int number = attempted = filesIndex + 1;
-                bool verifying = false;
-                var progress = new Progress<EncryptionProgress>(p =>
+                if (!active.TryGetValue(index, out var previous) || (previous.Verify && !verify)) return;
+                active[index] = (verify, p.TotalBytes == 0 ? 100 : (int)(100d * p.CompletedBytes / p.TotalBytes));
+                UpdateProgress();
+            });
+            var writeProgress = Report(false);
+            var verifyProgress = Report(true);
+            MediaSource? saved = null;
+            bool removed = false;
+            try
+            {
+                await Task.Run(() =>
                 {
-                    if (_destroyed || _operation != op || number != filesIndex + 1) return;
-                    int percent = p.TotalBytes == 0 ? 100 : (int)(100d * p.CompletedBytes / p.TotalBytes);
-                    _progress.Progress = percent;
-                    _status.Text = $"{(verifying ? "正在校验" : "正在加密")} {number}/{files.Length} · {percent}% · {file.DisplayName}";
-                });
-                try
+                    saved = _documents.WriteEncrypted(file, dest, secret, writeProgress, op.Token);
+                    if (!deleteOriginal) return;
+                    verifyProgress.Report(new(0, file.Size));
+                    BatchEncryptor.VerifyAndDeleteOriginal(file, saved, secret, _documents.DeleteOriginal, op.Token, verifyProgress);
+                    removed = true;
+                }, op.Token);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Java.Lang.SecurityException
+                or Java.IO.IOException or ArgumentException or System.Security.Cryptography.CryptographicException or Java.Lang.RuntimeException or InvalidDataException)
+            {
+                failed++;
+                firstError ??= $"{file.DisplayName}：{e.Message}";
+                return e is not (IOException or Java.IO.IOException);
+            }
+            finally
+            {
+                active.Remove(index);
+                if (saved is not null) { _encryptedFiles[saved.Id] = saved; done++; }
+                if (removed)
                 {
-                    var dest = output ?? Uri.Parse(file.ParentId!)!;
-                    var saved = await Task.Run(() => _documents.WriteEncrypted(file, dest, secret, progress, op.Token), op.Token);
-                    _encryptedFiles[saved.Id] = saved; done++;
-                    if (deleteOriginal)
+                    deleted++;
+                    _adapter.Items.RemoveAll(item => item.Id == file.Id);
+                    if (!_destroyed)
                     {
-                        verifying = true;
-                        _progress.Progress = 0;
-                        _status.Text = $"正在校验加密副本：{file.DisplayName}";
-                        await Task.Run(() => BatchEncryptor.VerifyAndDeleteOriginal(file, saved, secret, _documents.DeleteOriginal, op.Token, progress), op.Token);
-                        deleted++;
-                        _adapter.Items.RemoveAll(item => item.Id == file.Id);
                         _adapter.NotifyDataSetChanged();
                         if (_currentSource?.Id == file.Id) await Stop();
                     }
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or Java.Lang.SecurityException
-                    or Java.IO.IOException or ArgumentException or System.Security.Cryptography.CryptographicException or Java.Lang.RuntimeException or InvalidDataException)
-                {
-                    failed++; firstError ??= $"{file.DisplayName}：{e.Message}";
-                    if (e is IOException or Java.IO.IOException) break;
-                }
+                UpdateProgress();
             }
+        }
+
+        try
+        {
+            _progress.Progress = 0;
+            int limit = Math.Clamp(workers == 0 ? DeviceWorkerLimit : workers, 1, Math.Min(DeviceWorkerLimit, files.Length));
+            await FileBatchScheduler.RunAsync(files, limit, file => DocumentAccess.AvailableBytes(Destination(file)), ProcessFile, op.Token);
+            op.Token.ThrowIfCancellationRequested();
+            if (_destroyed) return;
             _passwordRow.Visibility = Android.Views.ViewStates.Visible;
             _status.Text = $"共 {files.Length} 项，已保存 {done} 份加密副本。" + (deleteOriginal ? $"已删除 {deleted} 个源文件。" : "") + (failed == 0 ? "点解锁即可预览。" : $"{failed} 项失败，{files.Length - attempted} 项未处理。{firstError}");
         }
@@ -234,31 +283,35 @@ public sealed partial class MainActivity
     {
         var files = _encryptedFiles.Values.ToArray();
         var secret = _password;
-        var progress = new Progress<int>(n =>
+        int displayed = 0;
+        IProgress<int> progress = new Progress<int>(n =>
         {
-            if (!_destroyed && !token.IsCancellationRequested && ReferenceEquals(_password, secret) && _operation is not null)
+            if (!_destroyed && n > displayed && !token.IsCancellationRequested && ReferenceEquals(_password, secret) && _operation is not null)
+            {
+                displayed = n;
                 _status.Text = $"正在解锁 {n}/{files.Length} 个加密文件…";
+            }
         });
         var (matches, authFailed, invalid, unreadable) = await Task.Run(() =>
         {
-            var verified = new List<MediaSource>();
-            int auth = 0, format = 0, read = 0;
-            foreach (var file in files)
+            var matched = new bool[files.Length];
+            int auth = 0, format = 0, read = 0, finished = 0;
+            var options = new ParallelOptions { MaxDegreeOfParallelism = DeviceWorkerLimit, CancellationToken = token };
+            Parallel.For(0, files.Length, options, i =>
             {
-                token.ThrowIfCancellationRequested();
-                ((IProgress<int>)progress).Report(verified.Count + auth + format + read + 1);
                 try
                 {
-                    using var stream = file.Open();
+                    using var stream = files[i].Open();
                     EncryptedMediaStream.AuthenticateHeader(stream, secret);
-                    verified.Add(file);
+                    matched[i] = true;
                 }
-                catch (System.Security.Cryptography.CryptographicException) { auth++; }
-                catch (Exception e) when (e is InvalidDataException or EndOfStreamException or OverflowException) { format++; }
+                catch (System.Security.Cryptography.CryptographicException) { Interlocked.Increment(ref auth); }
+                catch (Exception e) when (e is InvalidDataException or EndOfStreamException or OverflowException) { Interlocked.Increment(ref format); }
                 catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException
-                    or Java.IO.IOException or Java.Lang.RuntimeException) { read++; }
-            }
-            return (verified, auth, format, read);
+                    or Java.IO.IOException or Java.Lang.RuntimeException) { Interlocked.Increment(ref read); }
+                progress.Report(Interlocked.Increment(ref finished));
+            });
+            return (files.Where((_, i) => matched[i]).ToList(), auth, format, read);
         }, token);
         token.ThrowIfCancellationRequested();
         _adapter.Items.RemoveAll(s => s.IsEncrypted); _adapter.Items.AddRange(matches); _adapter.NotifyDataSetChanged();
