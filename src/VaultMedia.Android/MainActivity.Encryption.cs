@@ -60,6 +60,7 @@ public sealed partial class MainActivity
     private const int PickOutput = 104;
     private MediaSource[] _choosingOutput = [];
     private char[] _draftPassword = [];
+    private bool _passwordOutput;
 
     private void ChooseOutput(MediaSource[] files)
     {
@@ -71,14 +72,14 @@ public sealed partial class MainActivity
         StartActivityForResult(intent, PickOutput);
     }
 
-    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null)
+    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false)
     {
         if (files.Any(s => s.IsEncrypted)) { _status.Text = "请选择尚未加密的音视频文件。"; return; }
         // A single-document grant cannot authorize writing to its siblings.
         if (output is null && files.Any(s => s.ParentId is null))
         {
             _status.Text = "请选择保存加密副本的文件夹。";
-            ChooseOutput(files);
+            _passwordOutput = usePassword; ChooseOutput(files);
             return;
         }
         var panel = new LinearLayout(this) { Orientation = Orientation.Vertical };
@@ -86,6 +87,24 @@ public sealed partial class MainActivity
         panel.AddView(Label(files.Length == 1 ? files[0].DisplayName : $"已选择 {files.Length} 个文件", 15));
         string target = output is null ? "各文件所在目录" : DocumentsContract.GetDocumentId(output) ?? "所选文件夹";
         panel.AddView(Label($"保存到：{target}，保留原文件。", 14));
+        if (!usePassword && ActiveBinding is { } binding)
+        {
+            var manual = Button("改用文件密码", () => { });
+            panel.AddView(manual);
+            var biometricDialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
+                .SetNegativeButton("取消", (_, _) => { })!
+                .SetNeutralButton("更改目录", (_, _) => { _passwordOutput = false; ChooseOutput(files); })!
+                .SetPositiveButton("指纹确认加密", async (_, _) =>
+                {
+                    var secret = await ReadFingerprint(binding);
+                    if (_destroyed) { if (secret is not null) Array.Clear(secret); return; }
+                    if (secret is null) { AskEncryptionPassword(files, output, true); return; }
+                    await EncryptConfirmed(files, output, secret);
+                })!.Create()!;
+            manual.Click += (_, _) => { biometricDialog.Dismiss(); AskEncryptionPassword(files, output, true); };
+            biometricDialog.Show();
+            return;
+        }
         var password = new EditText(this) { Hint = "设置文件密码（至少 8 个字符）", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = Android.Views.ImportantForAutofill.NoExcludeDescendants };
         password.SetSingleLine(true); password.Text = new string(_draftPassword); Array.Clear(_draftPassword); _draftPassword = []; panel.AddView(password);
         var dialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
@@ -93,22 +112,27 @@ public sealed partial class MainActivity
             .SetNeutralButton("更改目录", (_, _) =>
             {
                 Array.Clear(_draftPassword); _draftPassword = (password.Text ?? "").ToCharArray();
-                password.Text = ""; ChooseOutput(files);
+                password.Text = ""; _passwordOutput = true; ChooseOutput(files);
             })!
             .SetPositiveButton("确认加密", async (_, _) =>
             {
                 var secret = (password.Text ?? "").ToCharArray();
                 password.Text = "";
-                EndSelection();
-                try { await EncryptFiles(files, output, secret); }
-                catch (OperationCanceledException) { _status.Text = "已取消，已完成的文件已保留。"; }
-                catch (Exception error) { Error(error); }
-                finally { Array.Clear(secret); }
+                await EncryptConfirmed(files, output, secret);
             })!.Create()!;
         dialog.Show();
         var confirm = dialog.GetButton((int)DialogButtonType.Positive)!;
         confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
         password.TextChanged += (_, _) => confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
+    }
+
+    private async Task EncryptConfirmed(MediaSource[] files, Uri? output, char[] secret)
+    {
+        EndSelection();
+        try { await EncryptFiles(files, output, secret); }
+        catch (OperationCanceledException) { if (!_destroyed) _status.Text = "已取消，已完成的文件已保留。"; }
+        catch (Exception error) { if (!_destroyed) Error(error); }
+        finally { Array.Clear(secret); }
     }
 
     private async Task EncryptFiles(MediaSource[] files, Uri? output, char[] secret)
@@ -147,7 +171,7 @@ public sealed partial class MainActivity
                 finally { if (temporary is not null) File.Delete(temporary); }
             }
             _passwordRow.Visibility = Android.Views.ViewStates.Visible;
-            _status.Text = $"已保存 {done} 份加密副本。" + (failed == 0 ? "输入刚设置的密码并点解锁，即可预览。" : $"{failed} 项失败。{firstError}");
+            _status.Text = $"已保存 {done} 份加密副本。" + (failed == 0 ? "点解锁即可预览。" : $"{failed} 项失败。{firstError}");
         }
         finally
         {

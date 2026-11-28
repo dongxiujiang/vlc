@@ -1,56 +1,177 @@
 using Android.App;
+using Android.Content;
+using System.Security.Cryptography;
+using Android.Views;
+using Android.Widget;
 using Android.Security.Keystore;
 
 namespace VaultMedia.AndroidClient;
 
 public sealed partial class MainActivity
 {
-    private void FingerprintOptions()
+    private FolderBiometrics DeviceBinding => new(this, "device-default-v1");
+    private ISharedPreferences BiometricSettings => GetSharedPreferences("fingerprint-options", FileCreationMode.Private)!;
+    private FolderBiometrics? ActiveBinding => BiometricSettings.GetBoolean("enabled", true) ? StoredBinding : null;
+    private FolderBiometrics? StoredBinding
     {
-        if (_operation is not null) return;
-        var binding = new FolderBiometrics(this, _preferences.LastFolder ?? "local");
-        if (!binding.HasSensor) { _status.Text = "未检测到指纹传感器，请输入文件密码解锁。"; return; }
-        if (!binding.IsBound)
+        get
         {
-            if (_password.Length == 0 || !_adapter.Items.Any(s => s.IsEncrypted))
-            {
-                _status.Text = "首次绑定指纹，请先用文件密码解锁当前目录中的加密文件。"; return;
-            }
-            new AlertDialog.Builder(this)!.SetTitle("为当前目录启用指纹？")!
-                .SetMessage("本机将加密保存本次验证过的文件密码。以后可用系统生物识别打开使用该密码的文件。")!
-                .SetNegativeButton("取消", (_, _) => { })!
-                .SetPositiveButton("启用指纹", (_, _) => _ = BiometricUnlock(binding, true))!.Show();
-            return;
+            var device = DeviceBinding;
+            if (device.IsBound) return device;
+            if (BiometricSettings.GetBoolean("ignore-folder-bindings", false)) return null;
+            var folder = new FolderBiometrics(this, _preferences.LastFolder ?? "local");
+            return folder.IsBound ? folder : null;
         }
-        new AlertDialog.Builder(this)!.SetTitle("当前目录的指纹绑定")!
-            .SetPositiveButton("指纹解锁", (_, _) => _ = BiometricUnlock(binding, false))!
-            .SetNegativeButton("取消", (_, _) => { })!
-            .SetNeutralButton("移除绑定", (_, _) =>
-            {
-                try { binding.Forget(); _status.Text = "已移除本机当前目录的指纹绑定。"; }
-                catch (Exception e) { Error(e); }
-            })!.Show();
     }
 
-    private async Task BiometricUnlock(FolderBiometrics binding, bool enable)
+    private void StartFingerprintFlow()
+    {
+        if (ActiveBinding is not null)
+        {
+            if (_encryptedFiles.Count > 0) _ = UnlockVisibleFiles();
+        }
+        else if (!BiometricSettings.GetBoolean("direct-setup-seen", false)) FingerprintOptions(true);
+    }
+
+    private void ShowPasswordEntry()
+    {
+        if (_destroyed) return;
+        _passwordRow.Visibility = ViewStates.Visible;
+        _passwordBox.RequestFocus();
+        _status.Text = "输入对应文件的密码，然后点解锁。";
+    }
+
+    private void FingerprintOptions(bool firstRun)
+    {
+        if (_operation is not null || _destroyed) return;
+        var binding = ActiveBinding;
+        var panel = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        panel.SetPadding(Dp(24), Dp(12), Dp(24), 0);
+        var toggle = new Switch(this) { Text = "绑定指纹", Checked = binding is not null };
+        panel.AddView(toggle);
+        var ready = DeviceBinding.HasEnrolledFingerprint;
+        panel.AddView(Label(binding is not null ? "已绑定。加密和解锁优先验证指纹，也可使用文件密码。"
+            : ready ? "打开开关后按一次系统指纹即可绑定，无需设置密码。换手机前可在这里查看恢复密码。"
+            : "当前没有可用的系统指纹。可直接使用文件密码，录入系统指纹后再开启。", 14, Muted));
+        toggle.Enabled = ready || binding is not null;
+        Android.Widget.Button? recovery = null;
+        if (binding is not null)
+        {
+            recovery = new Android.Widget.Button(this) { Text = "查看恢复密码" };
+            panel.AddView(recovery);
+        }
+        var dialog = new AlertDialog.Builder(this)!.SetTitle(firstRun ? "首次使用 · 指纹绑定" : "指纹与文件密码")!
+            .SetView(panel)!.SetNegativeButton(firstRun ? "暂用密码" : "关闭", (_, _) => { })!
+            .SetPositiveButton("使用文件密码", (_, _) => ShowPasswordEntry())!.Create()!;
+        dialog.DismissEvent += (_, _) => BiometricSettings.Edit()!.PutBoolean("direct-setup-seen", true)!.Apply();
+        if (recovery is not null && binding is not null)
+            recovery.Click += async (_, _) => { dialog.Dismiss(); await ShowRecoveryPassword(binding); };
+        toggle.CheckedChange += (_, e) =>
+        {
+            dialog.Dismiss();
+            if (e.IsChecked) _ = EnableFingerprint();
+            else if (binding is not null)
+                new AlertDialog.Builder(this)!.SetTitle("关闭指纹优先？")!
+                    .SetMessage("关闭后将使用密码。指纹加密的文件可用恢复密码打开，也可在本机重新开启指纹。")!
+                    .SetNegativeButton("取消", (_, _) => { })!
+                    .SetPositiveButton("关闭绑定", async (_, _) =>
+                    {
+                        BiometricSettings.Edit()!.PutBoolean("enabled", false)!.Apply();
+                        using var op = new CancellationTokenSource(); _operation = op;
+                        try { await ClearUnlock(); if (!_destroyed) ShowPasswordEntry(); }
+                        catch (Exception error) { if (!_destroyed) Error(error); }
+                        finally { _operation = null; }
+                    })!.Show();
+        };
+        dialog.Show();
+    }
+
+    private async Task EnableFingerprint()
     {
         if (_operation is not null) return;
         using var op = new CancellationTokenSource(); _operation = op;
-        char[]? secret = null;
+        char[] secret = [];
         try
         {
-            if (enable) { await binding.Bind(_password, op.Token); _status.Text = "当前目录已启用指纹解锁。"; }
-            else secret = await binding.Read(op.Token);
+            if (StoredBinding is { } existing)
+                secret = await existing.Read(op.Token);
+            else
+            {
+                byte[] random = RandomNumberGenerator.GetBytes(32);
+                try
+                {
+                    secret = new char[44];
+                    Convert.TryToBase64Chars(random, secret, out _);
+                }
+                finally { CryptographicOperations.ZeroMemory(random); }
+                await DeviceBinding.Bind(secret, op.Token);
+            }
+            BiometricSettings.Edit()!.PutBoolean("enabled", true)!.Apply();
+            if (!_destroyed) _status.Text = "指纹已绑定，可以用指纹加密和解锁。";
         }
+        catch (KeyPermanentlyInvalidatedException) { if (!_destroyed && StoredBinding is { } old) OfferReset(old); }
+        catch (Exception) { if (!_destroyed) _status.Text = "指纹绑定未完成，可继续使用文件密码。"; }
+        finally { Array.Clear(secret); _operation = null; }
+    }
+
+    private async Task ShowRecoveryPassword(FolderBiometrics binding)
+    {
+        if (_operation is not null) return;
+        var secret = await ReadFingerprint(binding);
+        if (secret is null) return;
+        try
+        {
+            if (_destroyed) return;
+            var label = Label(new string(secret), 16);
+            label.SetPadding(Dp(24), Dp(16), Dp(24), Dp(16));
+            var dialog = new AlertDialog.Builder(this)!.SetTitle("指纹加密文件的恢复密码")!.SetView(label)!
+                .SetPositiveButton("完成", (_, _) => { })!.Create()!;
+            dialog.Window?.AddFlags(WindowManagerFlags.Secure);
+            dialog.DismissEvent += (_, _) => label.Text = "";
+            dialog.Show();
+        }
+        finally { Array.Clear(secret); }
+    }
+
+    private async Task<char[]?> ReadFingerprint(FolderBiometrics binding)
+    {
+        using var op = new CancellationTokenSource(); _operation = op;
+        try { return await binding.Read(op.Token); }
         catch (KeyPermanentlyInvalidatedException)
         {
-            _status.Text = "系统指纹已变更，请移除绑定并用文件密码重新启用。";
+            if (!_destroyed) OfferReset(binding);
         }
-        catch (OperationCanceledException) { if (!_destroyed) _status.Text = "已取消指纹验证。"; }
-        catch (Exception error) { if (!_destroyed) _status.Text = $"指纹验证未完成：{error.Message} 可使用文件密码。"; }
+        catch (Exception) { if (!_destroyed) _status.Text = "指纹验证未完成，请使用文件密码。"; }
         finally { _operation = null; }
-        if (secret is null) return;
-        if (_destroyed) { Array.Clear(secret); return; }
+        return null;
+    }
+
+    private void OfferReset(FolderBiometrics binding)
+    {
+        new AlertDialog.Builder(this)!.SetTitle("系统指纹已变更")!
+            .SetMessage("此前用指纹加密的文件需要原恢复密码。重新绑定后，新文件将使用新的恢复密码。")!
+            .SetNegativeButton("使用原密码", (_, _) => ShowPasswordEntry())!
+            .SetPositiveButton("重新绑定", async (_, _) =>
+            {
+                try
+                {
+                    binding.Forget();
+                    BiometricSettings.Edit()!.PutBoolean("ignore-folder-bindings", true)!.Apply();
+                    await EnableFingerprint();
+                }
+                catch (Exception error) { if (!_destroyed) Error(error); }
+            })!.Show();
+    }
+
+    private async Task UnlockVisibleFiles()
+    {
+        if (_operation is not null || _destroyed) return;
+        if (!string.IsNullOrEmpty(_passwordBox.Text)) { await Unlock(); return; }
+        var binding = ActiveBinding;
+        if (binding is null) { ShowPasswordEntry(); return; }
+        var secret = await ReadFingerprint(binding);
+        if (_destroyed) { if (secret is not null) Array.Clear(secret); return; }
+        if (secret is null) { _passwordRow.Visibility = ViewStates.Visible; _passwordBox.RequestFocus(); return; }
         await Unlock(secret);
     }
 }

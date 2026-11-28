@@ -59,6 +59,23 @@ public sealed partial class MainActivity
         _videoGeometryKnown = true;
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("android30.0")]
+    private void ApplyMediaInsets(WindowInsets insets)
+    {
+        var safe = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
+        if (!_playerExpanded)
+        {
+            _root.SetPadding(safe.Left, safe.Top, safe.Right, safe.Bottom);
+            return;
+        }
+        _root.SetPadding(0, 0, 0, 0);
+        if (_playerControls.Length == 2)
+        {
+            _playerControls[0].SetPadding(safe.Left + Dp(4), safe.Top, safe.Right + Dp(4), Dp(4));
+            _playerControls[1].SetPadding(safe.Left + Dp(14), Dp(10), safe.Right + Dp(14), safe.Bottom + Dp(4));
+        }
+    }
+
     private void BuildPlayer()
     {
         _playerPane = new FrameLayout(this);

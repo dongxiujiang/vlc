@@ -21,6 +21,23 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
     public bool IsBound => File.Exists(Blob);
     public bool HasSensor => activity.PackageManager?.HasSystemFeature("android.hardware.fingerprint") == true;
 
+    public bool HasEnrolledFingerprint
+    {
+        get
+        {
+            if (!HasSensor) return false;
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                var manager = activity.GetSystemService(Context.BiometricService) as BiometricManager;
+                return manager?.CanAuthenticate((int)BiometricManagerAuthenticators.BiometricStrong) == BiometricCode.Success;
+            }
+            // API 28 has a biometric prompt but no BiometricManager enrollment query.
+#pragma warning disable CA1422
+            return (activity.GetSystemService(Context.FingerprintService) as FingerprintManager)?.HasEnrolledFingerprints == true;
+#pragma warning restore CA1422
+        }
+    }
+
     public void Forget()
     {
         using var store = KeyStore.GetInstance("AndroidKeyStore")!;
@@ -84,7 +101,7 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
             var executor = activity.MainExecutor!;
             using var cancel = new CancelClick(signal, done);
             using var builder = new BiometricPrompt.Builder(activity);
-            builder.SetTitle("VaultMedia 文件解锁")!.SetSubtitle("验证本机指纹以使用当前目录的文件密码")!
+            builder.SetTitle("VaultMedia 指纹验证")!.SetSubtitle("请验证本机指纹以使用绑定的文件密码")!
                 .SetNegativeButton("取消", executor, cancel);
             if (OperatingSystem.IsAndroidVersionAtLeast(30))
                 builder.SetAllowedAuthenticators((int)BiometricManagerAuthenticators.BiometricStrong);

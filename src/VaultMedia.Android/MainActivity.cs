@@ -43,6 +43,7 @@ public sealed partial class MainActivity : Activity
     private Button _cancelTask = null!, _folderButton = null!;
     private MediaSource? _currentSource;
     private bool _playerExpanded;
+    private LinearLayout _root = null!;
     private bool _controlsVisible = true;
     private View[] _playerControls = [];
     private View _statusRow = null!;
@@ -64,6 +65,7 @@ public sealed partial class MainActivity : Activity
             _handler.PostDelayed(Tick, 250);
             if (_preferences.LastFolder is { } savedFolder && Uri.Parse(savedFolder) is { } tree)
                 await ScanFolder(tree, remember: false);
+            if (!_destroyed) StartFingerprintFlow();
         }
         catch (Exception error) { Error(error); }
     }
@@ -72,11 +74,17 @@ public sealed partial class MainActivity : Activity
 
     private void BuildLayout()
     {
-        var root = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; root.SetBackgroundColor(Color.White);
+        var root = _root = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; root.SetBackgroundColor(Color.White);
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            var attributes = Window!.Attributes!;
+            attributes.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.ShortEdges;
+            Window.Attributes = attributes;
+        }
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
             if (!OperatingSystem.IsAndroidVersionAtLeast(35)) Window!.SetDecorFitsSystemWindows(false);
-            root.SetOnApplyWindowInsetsListener(new MediaInsets());
+            root.SetOnApplyWindowInsetsListener(new MediaInsets(ApplyMediaInsets));
         }
         _appBar = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _appBar.SetGravity(GravityFlags.CenterVertical); _appBar.SetPadding(Dp(18), 0, Dp(6), 0);
         var brand = new ImageView(this); brand.SetImageDrawable(new PlayerIcon(PlayerSymbol.Play, Accent, Dp(24))); _appBar.AddView(brand, new LinearLayout.LayoutParams(Dp(25), Dp(25)));
@@ -84,7 +92,7 @@ public sealed partial class MainActivity : Activity
         var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label("VaultMedia", 11, Muted));
         _appBar.AddView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
         _appBar.AddView(IconButton(PlayerSymbol.File, "打开媒体文件", () => Pick(PickMedia)));
-        _appBar.AddView(IconButton(PlayerSymbol.Lock, "文件密码", () => { _passwordRow.Visibility = _passwordRow.Visibility == ViewStates.Visible ? ViewStates.Gone : ViewStates.Visible; }));
+        _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
         root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(68)));
 
         _passwordRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal, Visibility = ViewStates.Gone };
@@ -92,8 +100,8 @@ public sealed partial class MainActivity : Activity
         _passwordBox = new EditText(this) { Hint = "输入文件密码", TextSize = 14, InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants };
         _passwordBox.SetSingleLine(true); _passwordBox.SetTextColor(Ink); _passwordBox.SetHintTextColor(Muted);
         _passwordRow.AddView(_passwordBox, new LinearLayout.LayoutParams(0, Dp(48), 1));
-        _passwordRow.AddView(Button("解锁", () => _ = Unlock(), true), new LinearLayout.LayoutParams(Dp(72), Dp(48)));
-        _passwordRow.AddView(Button("指纹", FingerprintOptions), new LinearLayout.LayoutParams(Dp(66), Dp(48)));
+        _passwordRow.AddView(Button("解锁", () => _ = UnlockVisibleFiles(), true), new LinearLayout.LayoutParams(Dp(72), Dp(48)));
+
         root.AddView(_passwordRow);
 
         var body = new FrameLayout(this);
@@ -196,6 +204,8 @@ public sealed partial class MainActivity : Activity
         _libraryPane.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
+            _root.SetBackgroundColor(_playerExpanded ? Color.Black : Color.White);
+            _root.RequestApplyInsets();
             var bars = WindowInsets.Type.SystemBars();
             if (_playerExpanded) Window!.InsetsController?.Hide(bars);
             else Window!.InsetsController?.Show(bars);
@@ -258,7 +268,7 @@ public sealed partial class MainActivity : Activity
             if (requestCode == PickOutput && data.Data is { } folder)
             {
                 var inputs = _choosingOutput; _choosingOutput = [];
-                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)));
+                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _passwordOutput);
                 return;
             }
             if (requestCode == PickTree && data.Data is { } tree)
@@ -277,6 +287,7 @@ public sealed partial class MainActivity : Activity
                 {
                     Add(files);
                     if (files.Length == 1) await Play(files[0]);
+                    else if (_password.Length == 0 && files.Any(s => s.IsEncrypted)) await UnlockVisibleFiles();
                     else if (_password.Length > 0 && files.Any(s => s.IsEncrypted)) await UnlockCurrentSelection();
                 }
             }
@@ -322,6 +333,7 @@ public sealed partial class MainActivity : Activity
         catch (OperationCanceledException) { if (!_destroyed) _status.Text = "已取消扫描。"; }
         catch (Exception e) { if (!_destroyed) _status.Text = "无法读取文件夹，请重新选择。" + e.Message; }
         finally { _operation = null; if (!_destroyed) _progress.Visibility = ViewStates.Gone; }
+        if (remember && !_destroyed && _encryptedFiles.Count > 0 && _password.Length == 0 && ActiveBinding is not null) await UnlockVisibleFiles();
     }
 
     private async Task Export(Uri output)
@@ -401,7 +413,12 @@ public sealed partial class MainActivity : Activity
     private async Task Play(MediaSource source)
     {
         if (_playback is null || _operation is not null) return;
-        if (source.IsEncrypted && _password.Length == 0) { _passwordRow.Visibility = ViewStates.Visible; _passwordBox.RequestFocus(); _status.Text = "请先输入密码并解锁。"; return; }
+        if (source.IsEncrypted && !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted))
+        {
+            if (_password.Length > 0) await UnlockCurrentSelection();
+            if (!_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted)) await UnlockVisibleFiles();
+            if (_destroyed || !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted)) return;
+        }
         using var op = new CancellationTokenSource(); _operation = op; CancelPreviews();
         try
         {
