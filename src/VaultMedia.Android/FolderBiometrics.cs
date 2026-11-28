@@ -99,7 +99,7 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
         if (OperatingSystem.IsAndroidVersionAtLeast(28))
         {
             var executor = activity.MainExecutor!;
-            using var cancel = new CancelClick(signal, done);
+            var cancel = new CancelClick(done);
             using var builder = new BiometricPrompt.Builder(activity);
             builder.SetTitle("VaultMedia 指纹验证")!.SetSubtitle("请验证本机指纹以使用绑定的文件密码")!
                 .SetNegativeButton("取消", executor, cancel);
@@ -107,7 +107,9 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
                 builder.SetAllowedAuthenticators((int)BiometricManagerAuthenticators.BiometricStrong);
             using var prompt = builder.Build()!;
             using var crypto = new BiometricPrompt.CryptoObject(cipher);
-            using var callback = new PromptResult(done);
+            // Android can deliver a final callback after local cancellation completes the task.
+            // Let the runtime retain the Java peers for as long as the system references them.
+            var callback = new PromptResult(done);
             prompt.Authenticate(crypto, signal, executor, callback);
             return await done.Task;
         }
@@ -119,14 +121,14 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
                 .SetNegativeButton("取消", (_, _) => { signal.Cancel(); done.TrySetCanceled(); })!.Create()!;
             dialog.SetCancelable(false); dialog.Show();
             using var crypto = new FingerprintManager.CryptoObject(cipher);
-            using var callback = new LegacyResult(done);
+            var callback = new LegacyResult(done);
             try { manager.Authenticate(crypto, signal, 0, callback, null); return await done.Task; }
             finally { dialog.Dismiss(); }
         }
     }
-    private sealed class CancelClick(CancellationSignal signal, TaskCompletionSource<Cipher> done) : Java.Lang.Object, IDialogInterfaceOnClickListener
+    private sealed class CancelClick(TaskCompletionSource<Cipher> done) : Java.Lang.Object, IDialogInterfaceOnClickListener
     {
-        public void OnClick(IDialogInterface? dialog, int which) { signal.Cancel(); done.TrySetCanceled(); }
+        public void OnClick(IDialogInterface? dialog, int which) => done.TrySetCanceled();
     }
     [SupportedOSPlatform("android28.0")]
     private sealed class PromptResult(TaskCompletionSource<Cipher> done) : BiometricPrompt.AuthenticationCallback

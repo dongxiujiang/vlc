@@ -42,6 +42,7 @@ public sealed partial class MainActivity : Activity
     private ImageButton _playToggle = null!, _miniToggle = null!;
     private Button _cancelTask = null!, _folderButton = null!;
     private MediaSource? _currentSource;
+    private CancellationTokenSource? _openingPlayback;
     private bool _playerExpanded;
     private LinearLayout _root = null!;
     private bool _controlsVisible = true;
@@ -132,7 +133,14 @@ public sealed partial class MainActivity : Activity
 
         _miniPlayer = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _miniPlayer.SetGravity(GravityFlags.CenterVertical); _miniPlayer.SetPadding(Dp(18), 0, Dp(8), 0); _miniPlayer.SetBackgroundColor(Color.Rgb(255, 246, 236));
         _miniTitle = Label(_currentSource?.DisplayName ?? "", 13); _miniTitle.SetSingleLine(true); _miniTitle.Ellipsize = TextUtils.TruncateAt.End; _miniPlayer.AddView(_miniTitle, new LinearLayout.LayoutParams(0, Dp(56), 1));
-        _miniToggle = IconButton(PlayerSymbol.Play, "播放或暂停", TogglePlayback); _miniPlayer.AddView(_miniToggle); _miniPlayer.Click += (_, _) => ShowPlayer(); root.AddView(_miniPlayer);
+        _miniToggle = IconButton(PlayerSymbol.Play, "继续播放", TogglePlayback);
+        _miniPlayer.AddView(_miniToggle);
+        var stopButton = Button("停止", () => _ = Stop());
+        stopButton.ContentDescription = "停止播放";
+        stopButton.SetPadding(0, 0, 0, 0);
+        _miniPlayer.AddView(stopButton, new LinearLayout.LayoutParams(Dp(56), Dp(48)));
+        _miniPlayer.Click += (_, _) => ShowPlayer();
+        root.AddView(_miniPlayer);
         _progress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Visibility = ViewStates.Gone }; _progress.ProgressTintList = ColorStateList.ValueOf(Accent); root.AddView(_progress, new LinearLayout.LayoutParams(-1, Dp(3)));
         _status = Label("点按媒体播放，或点「多选加密」选择文件。", 11, Muted); _status.SetPadding(Dp(18), Dp(5), Dp(18), Dp(5)); _status.SetMaxLines(2);
         var statusRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; statusRow.SetGravity(GravityFlags.CenterVertical);
@@ -368,7 +376,7 @@ public sealed partial class MainActivity : Activity
             _previews = new(_vlc, _cache); await RevealEncrypted(op.Token);
             bool matched = _adapter.Items.Any(s => s.IsEncrypted);
             if (!matched) await ClearUnlock();
-            _passwordRow.Visibility = matched ? ViewStates.Gone : ViewStates.Visible;
+            _passwordRow.Visibility = _adapter.Items.Count(s => s.IsEncrypted) == _encryptedFiles.Count && matched ? ViewStates.Gone : ViewStates.Visible;
         }
         catch (Exception error) { Error(error); }
         finally { if (!ReferenceEquals(typed, _password)) Array.Clear(typed); _operation = null; }
@@ -419,10 +427,11 @@ public sealed partial class MainActivity : Activity
             if (!_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted)) await UnlockVisibleFiles();
             if (_destroyed || !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted)) return;
         }
-        using var op = new CancellationTokenSource(); _operation = op; CancelPreviews();
+        using var op = new CancellationTokenSource(); _operation = _openingPlayback = op; CancelPreviews();
         try
         {
             if (_currentSource?.Id != source.Id) _knownLength = 0;
+            CancelScrub();
             _videoGeometryKnown = false;
             _currentSource = source;
             _playingTitle.Text = _miniTitle.Text = source.DisplayName;
@@ -432,13 +441,32 @@ public sealed partial class MainActivity : Activity
             await Task.WhenAll(_pending.ToArray());
             op.Token.ThrowIfCancellationRequested();
             await _playback.PlayAsync(source, _password, op.Token, startTimeMs);
+            op.Token.ThrowIfCancellationRequested();
             if (_restartTarget is { } latest && latest != startTimeMs) _playback.Player.Time = latest;
             if (!_destroyed) _status.Text = source.DisplayName + (source.IsEncrypted ? " · 内部解密播放" : " · 正在播放");
         }
+        catch (OperationCanceledException) when (op.IsCancellationRequested)
+        {
+            _currentSource = null;
+            if (!_destroyed) ShowLibrary();
+        }
         catch (Exception error) { _currentSource = null; ShowLibrary(); Error(error); }
-        finally { _restartTarget = null; _operation = null; }
+        finally { _restartTarget = null; _openingPlayback = null; _operation = null; }
     }
-    private async Task Stop() { if (_playback is not null) await _playback.StopAsync(); if (!_destroyed) { _currentSource = null; ShowLibrary(); } }
+    private async Task Stop()
+    {
+        if (_destroyed) return;
+        _openingPlayback?.Cancel();
+        _currentSource = null;
+        _knownLength = 0;
+        ShowLibrary();
+        try
+        {
+            if (_playback is not null) await _playback.StopAsync();
+            if (!_destroyed && _currentSource is null) _status.Text = "已停止播放";
+        }
+        catch (Exception error) { if (!_destroyed) Error(error); }
+    }
     private void Tick()
     {
         if (_destroyed) return;
@@ -450,6 +478,7 @@ public sealed partial class MainActivity : Activity
             {
                 _playToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Color.White, Dp(22)));
                 _miniToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Ink, Dp(22)));
+                _miniToggle.ContentDescription = playing ? "暂停播放" : "继续播放";
             }
             if (_wasPlaying && !playing) _adapter.NotifyDataSetChanged();
             _wasPlaying = playing;
@@ -484,6 +513,7 @@ public sealed partial class MainActivity : Activity
     public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
+        if (!hasFocus && !_destroyed && _startHold is not null) CancelScrub();
         if (!hasFocus || _destroyed || _playback is null) return;
         if (_playerExpanded) UpdatePresentation();
         // Reattached output needs the measured size even when no layout bounds changed.
@@ -501,10 +531,10 @@ public sealed partial class MainActivity : Activity
         base.OnStop();
     }
 
-    protected override void OnPause() { if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
+    protected override void OnPause() { CancelScrub(); if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
     protected override void OnDestroy()
     {
-        _destroyed = true; Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
+        _destroyed = true; CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
     }
     private async Task Shutdown()
     {

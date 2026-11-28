@@ -196,9 +196,10 @@ public sealed partial class MainActivity
     {
         var files = _encryptedFiles.Values.ToArray();
         var secret = _password;
-        var matches = await Task.Run(() =>
+        var (matches, authFailed, invalid, unreadable) = await Task.Run(() =>
         {
             var verified = new List<MediaSource>();
+            int auth = 0, format = 0, read = 0;
             foreach (var file in files)
             {
                 token.ThrowIfCancellationRequested();
@@ -208,13 +209,19 @@ public sealed partial class MainActivity
                     // Opening the stream authenticates the file header with this password.
                     verified.Add(file);
                 }
-                catch (Exception e) when (e is IOException or ArgumentException or InvalidDataException or UnauthorizedAccessException
-                    or System.Security.Cryptography.CryptographicException or Java.IO.IOException or Java.Lang.RuntimeException) { }
+                catch (System.Security.Cryptography.CryptographicException) { auth++; }
+                catch (Exception e) when (e is InvalidDataException or EndOfStreamException or OverflowException) { format++; }
+                catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException
+                    or Java.IO.IOException or Java.Lang.RuntimeException) { read++; }
             }
-            return verified;
+            return (verified, auth, format, read);
         }, token);
         token.ThrowIfCancellationRequested();
         _adapter.Items.RemoveAll(s => s.IsEncrypted); _adapter.Items.AddRange(matches); _adapter.NotifyDataSetChanged();
-        _status.Text = $"已解锁 {matches.Count}/{files.Length} 个加密文件。" + (matches.Count < files.Length ? "其余文件格式不支持、密码不同、已损坏或无法读取。" : "");
+        _status.Text = $"已解锁 {matches.Count}/{files.Length} 个加密文件。" +
+            (authFailed > 0 ? $" {authFailed} 项认证失败，请输入加密当时的文件密码。" : "") +
+            (invalid > 0 ? $" {invalid} 项格式或长度异常。" : "") +
+            (unreadable > 0 ? $" {unreadable} 项无法读取，请重新授权文件夹。" : "");
+        if (matches.Count < files.Length) _passwordRow.Visibility = Android.Views.ViewStates.Visible;
     }
 }

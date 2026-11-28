@@ -19,6 +19,8 @@ public sealed partial class MainActivity
     private TextView _seekHint = null!;
     private float _touchX, _touchY;
     private bool _horizontal, _vertical;
+    private Java.Lang.Runnable _startHold = null!;
+    private float? _rateBeforeHold;
     private FrameLayout _videoViewport = null!;
     private int _renderWidth, _renderHeight;
     private bool _videoGeometryKnown;
@@ -101,8 +103,36 @@ public sealed partial class MainActivity
         else _playback?.Pause();
     }
 
+    private void StartHold()
+    {
+        if (!_playerExpanded || _operation is not null || _playback?.Player.IsPlaying != true) return;
+        var player = _playback.Player;
+        float previous = player.Rate;
+        if (player.SetRate(2f) != 0) return;
+        _rateBeforeHold = previous;
+        _seekHint.Text = "2×";
+        _seekHint.Visibility = ViewStates.Visible;
+    }
+
+    private Button StepButton(int seconds)
+    {
+        var button = Button(seconds < 0 ? "−15s" : "+15s", () =>
+        {
+            if (_playback is null || (AtEnd && seconds > 0)) return;
+            long current = _restartTarget ?? (AtEnd ? MediaLength : _playback.Player.Time);
+            SeekTo(current + seconds * 1000L);
+            SetControls(true);
+        });
+        button.ContentDescription = seconds < 0 ? "后退 15 秒" : "快进 15 秒";
+        button.SetTextColor(Color.White);
+        button.SetPadding(0, 0, 0, 0);
+        button.LayoutParameters = new LinearLayout.LayoutParams(Dp(52), Dp(48));
+        return button;
+    }
+
     private void BuildPlayer()
     {
+        _startHold = new Java.Lang.Runnable(StartHold);
         _playerPane = new FrameLayout(this);
         _playerPane.SetBackgroundColor(Color.Black);
         _videoViewport = new FrameLayout(this);
@@ -160,7 +190,7 @@ public sealed partial class MainActivity
         _playToggle = PlayerButton(PlayerSymbol.Play, "播放或暂停", () => { TogglePlayback(); SetControls(true); });
         var ring = Surface(Color.Transparent, 24); ring.SetStroke(Dp(2), Color.White);
         _playToggle.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Argb(90,255,255,255)), ring, null);
-        row.AddView(_previous); row.AddView(_playToggle); row.AddView(_next);
+        row.AddView(_previous); row.AddView(StepButton(-15)); row.AddView(_playToggle); row.AddView(StepButton(15)); row.AddView(_next);
         bottom.AddView(row);
         _playerPane.AddView(bottom, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
         _playerControls = [header, bottom];
@@ -225,11 +255,14 @@ public sealed partial class MainActivity
         {
             case MotionEventActions.Down:
                 CancelScrub(); _touchX = motion.GetX(); _touchY = motion.GetY();
+                _handler.PostDelayed(_startHold, ViewConfiguration.LongPressTimeout);
                 _swipeStart = _restartTarget ?? (AtEnd ? MediaLength : Math.Max(0, _playback?.Player.Time ?? 0));
                 break;
             case MotionEventActions.Move:
+                if (_rateBeforeHold.HasValue) break;
                 if (!_horizontal && !_vertical && Math.Max(Math.Abs(dx), Math.Abs(dy)) > ViewConfiguration.Get(this)!.ScaledTouchSlop)
                 {
+                    _handler.RemoveCallbacks(_startHold);
                     _horizontal = Math.Abs(dx) > Math.Abs(dy);
                     _vertical = !_horizontal;
                 }
@@ -249,7 +282,7 @@ public sealed partial class MainActivity
                     SeekTo(SwipeTime(dx, view.Width));
                     SetControls(true);
                 }
-                else if (!_horizontal && !_vertical) view.PerformClick();
+                else if (!_rateBeforeHold.HasValue && !_horizontal && !_vertical) view.PerformClick();
                 CancelScrub();
                 break;
             case MotionEventActions.PointerDown:
@@ -268,6 +301,12 @@ public sealed partial class MainActivity
 
     private void CancelScrub()
     {
+        _handler.RemoveCallbacks(_startHold);
+        if (_rateBeforeHold is { } previous)
+        {
+            _playback?.Player.SetRate(previous);
+            _rateBeforeHold = null;
+        }
         _horizontal = _vertical = _dragging = false;
         _seekHint.Visibility = ViewStates.Gone;
     }
