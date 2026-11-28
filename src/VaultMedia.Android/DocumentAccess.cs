@@ -116,6 +116,15 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             throw new IOException("存储服务未允许删除源文件。");
     }
 
+    public MediaSource RenameEncrypted(MediaSource file, string newName)
+    {
+        if (!file.IsEncrypted || file.ParentId is null || Uri.Parse(file.Id) is not { Scheme: "content" } uri)
+            throw new IOException("请通过「选择文件夹」授予此目录写入权限。");
+        var renamed = DocumentsContract.RenameDocument(resolver, uri, newName)
+            ?? throw new IOException("存储服务不允许重命名。");
+        return Media(renamed) with { ParentId = file.ParentId };
+    }
+
     private string AvailableDocumentName(Uri directory, string name, CancellationToken token)
     {
         var children = DocumentsContract.BuildChildDocumentsUriUsingTree(directory, DocumentsContract.GetDocumentId(directory)!)!;

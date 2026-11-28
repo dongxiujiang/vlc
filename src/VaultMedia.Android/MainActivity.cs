@@ -57,6 +57,7 @@ public sealed partial class MainActivity : Activity
         base.OnCreate(saved);
         VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
         _preferences = PlaybackPreferences.Load(SettingsPath); _documents = new(ContentResolver!);
+        _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
         _adapter = new(this, RequestPreview, file => { if (_selecting) ToggleSelected(file); else BeginExport(file); }); _adapter.Changed += RefreshLibrary; BuildLayout();
         try
         {
@@ -116,7 +117,12 @@ public sealed partial class MainActivity : Activity
         search.TextChanged += (_, _) => { _query = search.Text ?? ""; _adapter.SetQuery(_query); };
         searchRow.AddView(search, new LinearLayout.LayoutParams(0, Dp(48), 1)); library.AddView(searchRow);
         var section = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; section.SetPadding(Dp(18), Dp(4), Dp(18), Dp(10)); section.SetGravity(GravityFlags.CenterVertical);
-        var sectionLabel = Label("全部媒体", 14, Accent); sectionLabel.SetTypeface(null, TypefaceStyle.Bold); section.AddView(sectionLabel, new LinearLayout.LayoutParams(0, Dp(28), 1)); _libraryCount = Label("0 项", 12, Muted); section.AddView(_libraryCount); library.AddView(section);
+        var sectionLabel = Label("全部媒体", 14, Accent); sectionLabel.SetTypeface(null, TypefaceStyle.Bold); section.AddView(sectionLabel, new LinearLayout.LayoutParams(0, Dp(28), 1));
+        _allFiles = Button("全选", ToggleAll);
+        section.AddView(_allFiles);
+        _randomNames = Button("批量随机命名", ConfirmRandomNames);
+        section.AddView(_randomNames);
+        _libraryCount = Label("0 项", 12, Muted); section.AddView(_libraryCount); library.AddView(section);
         _list = new ListView(this) { Adapter = _adapter, DividerHeight = 0, Background = null }; _list.SetClipToPadding(false); _list.SetPadding(0, 0, 0, Dp(12));
         _list.ItemClick += (_, e) => { var file = _adapter[e.Position]; if (_selecting) ToggleSelected(file); else _ = Play(file); };
         _list.ItemLongClick += (_, e) => { if (_selecting) ToggleSelected(_adapter[e.Position]); else BeginExport(_adapter[e.Position]); e.Handled = true; };
@@ -159,11 +165,15 @@ public sealed partial class MainActivity : Activity
         if (_operation is not null) return;
         if (!source.IsEncrypted) { StartSelection([source]); return; }
         _exportSource = source;
-        var export = new Intent(Intent.ActionCreateDocument); export.AddCategory(Intent.CategoryOpenable); export.SetType("application/octet-stream"); export.PutExtra(Intent.ExtraTitle, source.DisplayName); export.AddFlags(ActivityFlags.GrantWriteUriPermission); StartActivityForResult(export, ExportCiphertext);
+        var export = new Intent(Intent.ActionCreateDocument); export.AddCategory(Intent.CategoryOpenable); export.SetType("application/octet-stream"); export.PutExtra(Intent.ExtraTitle, _encryptedFiles.GetValueOrDefault(source.Id)?.DisplayName ?? source.DisplayName); export.AddFlags(ActivityFlags.GrantWriteUriPermission); StartActivityForResult(export, ExportCiphertext);
     }
     private void RefreshLibrary()
     {
         if (_emptyState is null) return; _libraryCount.Text = $"{_adapter.Count} 项";
+        var eligible = _selecting ? VisibleOriginals() : [];
+        _allFiles.Visibility = _selecting && eligible.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
+        _allFiles.Text = eligible.Length > 0 && eligible.All(s => _selected.Contains(s.Id)) ? "取消全选" : "全选";
+        _randomNames.Visibility = !_selecting && _scannedTree is not null && _adapter.Items.Any(s => s.IsEncrypted) ? ViewStates.Visible : ViewStates.Gone;
         _emptyState.Visibility = _adapter.Items.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
@@ -340,6 +350,7 @@ public sealed partial class MainActivity : Activity
                 if (oldFolder != null && oldFolder != _preferences.LastFolder && Uri.Parse(oldFolder) is { } oldTree)
                     try { ContentResolver!.ReleasePersistableUriPermission(oldTree, ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission); } catch (Java.Lang.SecurityException) { }
             }
+            _scannedTree = tree;
             _adapter.Items.Clear(); _encryptedFiles.Clear();
             Add(sources);
             if (_password.Length > 0) await RevealEncrypted(op.Token);

@@ -219,6 +219,7 @@ public sealed partial class MainActivity
                 await Task.Run(() =>
                 {
                     saved = _documents.WriteEncrypted(file, dest, secret, writeProgress, op.Token);
+                    _originalNames.Remember(saved.Fingerprint(), file.DisplayName);
                     if (!deleteOriginal) return;
                     verifyProgress.Report(new(0, file.Size));
                     BatchEncryptor.VerifyAndDeleteOriginal(file, saved, secret, _documents.DeleteOriginal, op.Token, verifyProgress);
@@ -304,6 +305,13 @@ public sealed partial class MainActivity
                     using var stream = files[i].Open();
                     EncryptedMediaStream.AuthenticateHeader(stream, secret);
                     matched[i] = true;
+                    try
+                    {
+                        if (_originalNames.Read(files[i].Fingerprint()) is string title)
+                            files[i] = files[i] with { DisplayName = title };
+                    }
+                    catch (Exception e) when (e is IOException or Java.Security.GeneralSecurityException or UnauthorizedAccessException)
+                    { /* A missing local title must not prevent authenticated playback. */ }
                 }
                 catch (System.Security.Cryptography.CryptographicException) { Interlocked.Increment(ref auth); }
                 catch (Exception e) when (e is InvalidDataException or EndOfStreamException or OverflowException) { Interlocked.Increment(ref format); }
