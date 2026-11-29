@@ -71,6 +71,7 @@ public sealed partial class MainActivity
                     _encryptedFiles[result.File.Id] = result.File;
                     var index = _adapter.Items.FindIndex(s => s.Id == file.Id);
                     if (index >= 0) _adapter.Items[index] = result.File with { DisplayName = result.Title };
+                    RenameHistoryFile(file.Id, result.File, result.Title);
                     renamed++;
                 }
                 catch (Exception e) { failed++; firstError ??= e.Message; }

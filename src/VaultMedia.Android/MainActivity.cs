@@ -60,6 +60,7 @@ public sealed partial class MainActivity : Activity
         VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
         _preferences = PlaybackPreferences.Load(SettingsPath); _documents = new(ContentResolver!);
         _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
+        LoadHistory();
         _adapter = new(this, RequestPreview, file => { if (_selecting) ToggleSelected(file); else BeginExport(file); }, ConfirmDelete); _adapter.Changed += RefreshLibrary; BuildLayout();
         try
         {
@@ -95,6 +96,7 @@ public sealed partial class MainActivity : Activity
         var titles = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; titles.SetPadding(Dp(12), 0, 0, 0);
         var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label("VaultMedia", 11, Muted));
         _appBar.AddView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+        _appBar.AddView(Button("播放历史", ShowHistory));
         _appBar.AddView(Button("打开文件", () => Pick(PickMedia)));
         _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
         root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(68)));
@@ -188,7 +190,7 @@ public sealed partial class MainActivity : Activity
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
     }
-    private void ShowLibrary() { _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
+    private void ShowLibrary() { SavePosition(); _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
     private void ShowPlayer()
     {
         if (_currentSource is null) return;
@@ -328,6 +330,10 @@ public sealed partial class MainActivity : Activity
                 var uris = data.ClipData is { } clips ? Enumerable.Range(0, clips.ItemCount).Select(i => clips.GetItemAt(i)!.Uri!).ToArray() : data.Data is { } uri ? new[] { uri } : [];
                 if (uris.Length == 0) return;
                 var files = uris.Select(_documents.Media).ToArray();
+                if (requestCode == PickMedia && data.Flags.HasFlag(ActivityFlags.GrantPersistableUriPermission))
+                    foreach (var uriToKeep in uris)
+                        try { ContentResolver!.TakePersistableUriPermission(uriToKeep, data.Flags & (ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission)); }
+                        catch (Java.Lang.SecurityException) { }
                 if (requestCode == PickOriginal || (_selecting && requestCode == PickMedia)) StartSelection(files);
                 else if (requestCode == PickMedia)
                 {
@@ -457,7 +463,7 @@ public sealed partial class MainActivity : Activity
         catch (OperationCanceledException) { }
         catch (Exception) { if (!_destroyed && !token.IsCancellationRequested && holder.SourceId == source.Id) holder.Detail.Text = "密码不同、来源不支持定位或预览失败"; }
     }
-    private async Task Play(MediaSource source, long startTimeMs = 0)
+    private async Task Play(MediaSource source, long? startTimeMs = null)
     {
         if (_playback is null || _operation is not null) return;
         if (source.IsEncrypted && !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted))
@@ -466,9 +472,14 @@ public sealed partial class MainActivity : Activity
             if (!_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted)) await UnlockVisibleFiles();
             if (_destroyed || !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted)) return;
         }
+        SavePosition();
+        _historyKey = null;
         using var op = new CancellationTokenSource(); _operation = _openingPlayback = op; CancelPreviews();
         try
         {
+            source = _adapter.Items.FirstOrDefault(s => s.Id == source.Id) ?? source;
+            string key = await Task.Run(() => HistoryKey(source), op.Token);
+            long start = startTimeMs ?? Math.Max(0, PositionFor(key));
             if (_currentSource?.Id != source.Id) _knownLength = 0;
             CancelScrub();
             _pendingSeekProgress = null;
@@ -483,10 +494,14 @@ public sealed partial class MainActivity : Activity
             // Release it before the foreground player opens the selected media.
             await Task.WhenAll(_pending.ToArray());
             op.Token.ThrowIfCancellationRequested();
-            await _playback.PlayAsync(source, _password, op.Token, startTimeMs);
+            await _playback.PlayAsync(source, _password, op.Token, start);
             op.Token.ThrowIfCancellationRequested();
-            if (_restartTarget is { } latest && latest != startTimeMs) _playback.Player.Time = latest;
-            if (!_destroyed) _status.Text = source.DisplayName + (source.IsEncrypted ? " · 内部解密播放" : " · 正在播放");
+            if (_restartTarget is { } latest && latest != start) _playback.Player.Time = latest;
+            if (!_destroyed)
+            {
+                _status.Text = source.DisplayName + (start > 0 ? $" · 从 {Format(start)} 继续播放" : " · 正在播放");
+                BeginHistory(key, source, _restartTarget ?? start);
+            }
         }
         catch (OperationCanceledException) when (op.IsCancellationRequested)
         {
@@ -499,6 +514,8 @@ public sealed partial class MainActivity : Activity
     private async Task Stop()
     {
         if (_destroyed) return;
+        SavePosition();
+        _historyKey = null;
         _openingPlayback?.Cancel();
         _pendingSeekProgress = null;
         _currentSource = null;
@@ -518,6 +535,11 @@ public sealed partial class MainActivity : Activity
         if (_playback is not null)
         {
             var playing = _playback.Player.IsPlaying;
+            if (SystemClock.UptimeMillis() >= _nextHistorySave)
+            {
+                _nextHistorySave = SystemClock.UptimeMillis() + 3000;
+                SavePosition();
+            }
             ApplyPendingSeek();
             if (_wasPlaying != playing)
             {
@@ -576,10 +598,10 @@ public sealed partial class MainActivity : Activity
         base.OnStop();
     }
 
-    protected override void OnPause() { CancelScrub(); if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
+    protected override void OnPause() { SavePosition(); CancelScrub(); if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
     protected override void OnDestroy()
     {
-        _destroyed = true; CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
+        SavePosition(); _destroyed = true; CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
     }
     private async Task Shutdown()
     {

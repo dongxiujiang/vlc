@@ -43,11 +43,13 @@ internal sealed class OriginalNames(string directory)
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
-    public string Remember(string id, string name)
+    public string Remember(string id, string name) => Write(id, name, replace: false);
+
+    public string Write(string id, string name, bool replace)
     {
         lock (_gate)
         {
-            if (Read(id) is string known) return known;
+            if (!replace && Read(id) is string known) return known;
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, id);
             var temp = path + ".tmp";
@@ -64,7 +66,7 @@ internal sealed class OriginalNames(string directory)
                     output.Write(cipher.DoFinal(plain)!);
                     output.Flush(true);
                 }
-                File.Move(temp, path);
+                File.Move(temp, path, replace);
                 return Read(id) ?? throw new IOException("无法确认原名已保存。");
             }
             finally { CryptographicOperations.ZeroMemory(plain); File.Delete(temp); }

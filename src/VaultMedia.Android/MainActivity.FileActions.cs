@@ -32,7 +32,7 @@ public sealed partial class MainActivity
 
     private void ReleaseUnusedFolder(string? old)
     {
-        if (old is null || old == _preferences.LastFolder || old == _preferences.EncryptionOutputFolder) return;
+        if (old is null || old == _preferences.LastFolder || old == _preferences.EncryptionOutputFolder || _history.Any(h => h.Grant == old)) return;
         try { ContentResolver!.ReleasePersistableUriPermission(Uri.Parse(old)!, ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission); }
         catch (Java.Lang.SecurityException) { }
     }
@@ -85,6 +85,7 @@ public sealed partial class MainActivity
             }, op.Token);
             _adapter.Items.RemoveAll(s => s.Id == file.Id);
             _encryptedFiles.Remove(file.Id); _selected.Remove(file.Id);
+            ForgetHistoryFile(file.Id);
             if (!_destroyed)
             {
                 if (_encryptedFiles.Count == 0) _passwordRow.Visibility = Android.Views.ViewStates.Gone;
