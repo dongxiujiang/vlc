@@ -20,7 +20,10 @@ public sealed partial class MainActivity
     private long _seekReadyDeadline;
     private TextView _seekHint = null!;
     private float _touchX, _touchY;
-    private bool _horizontal, _vertical;
+    private bool _horizontal, _vertical, _ignoreTouch;
+    private bool _adjustBrightness;
+    private int _levelAtTouch;
+    private int _previewVolume = 100;
     private Java.Lang.Runnable _startHold = null!;
     private float? _rateBeforeHold;
     private FrameLayout _videoViewport = null!;
@@ -241,6 +244,9 @@ public sealed partial class MainActivity
     private void TickPlayer(bool playing)
     {
         if (_playback!.Player.Length is > 0 and var durationMs) _knownLength = durationMs;
+        // VLC can recreate the audio output after the Playing event, especially for streamed media.
+        if (playing && _playback.Player.Volume is >= 0 and var actual && actual != _previewVolume)
+            _playback.Player.Volume = _previewVolume;
         if (!_controlsVisible || _dragging) return;
         if (playing && SystemClock.UptimeMillis() >= _hideAt)
         {
@@ -274,6 +280,9 @@ public sealed partial class MainActivity
     {
         if (sender is not View view || e.Event is not { } motion) return;
         e.Handled = true;
+        if (!_playerExpanded) return;
+        if (motion.ActionMasked == MotionEventActions.Down) _ignoreTouch = false;
+        if (_ignoreTouch) return;
         float dx = motion.GetX() - _touchX, dy = motion.GetY() - _touchY;
         switch (motion.ActionMasked)
         {
@@ -289,8 +298,20 @@ public sealed partial class MainActivity
                     _handler.RemoveCallbacks(_startHold);
                     _horizontal = Math.Abs(dx) > Math.Abs(dy);
                     _vertical = !_horizontal;
+                    if (_vertical)
+                    {
+                        _adjustBrightness = _touchX < view.Width / 2f;
+                        _levelAtTouch = PreviewLevel(_adjustBrightness);
+                    }
                 }
-                if (_horizontal && CanSeek)
+                if (_vertical)
+                {
+                    int target = _levelAtTouch - (int)Math.Round(125f * dy / Math.Max(1, view.Height));
+                    int level = SetPreviewLevel(_adjustBrightness, target);
+                    _seekHint.Text = $"{(_adjustBrightness ? "亮度" : "音量")} {level}%";
+                    _seekHint.Visibility = ViewStates.Visible;
+                }
+                else if (_horizontal && CanSeek)
                 {
                     _dragging = true;
                     long target = SwipeTime(dx, view.Width);
@@ -311,7 +332,7 @@ public sealed partial class MainActivity
                 break;
             case MotionEventActions.PointerDown:
             case MotionEventActions.Cancel:
-                CancelScrub(); _vertical = true;
+                CancelScrub(); _ignoreTouch = true;
                 break;
         }
     }
@@ -335,10 +356,69 @@ public sealed partial class MainActivity
         _seekHint.Visibility = ViewStates.Gone;
     }
 
+    private int PreviewLevel(bool brightness)
+    {
+        if (!brightness) return _previewVolume;
+        float level = Window!.Attributes!.ScreenBrightness;
+        if (level < 0)
+            level = Android.Provider.Settings.System.GetInt(ContentResolver, Android.Provider.Settings.System.ScreenBrightness, 128) / 255f;
+        return Math.Clamp((int)Math.Round(level * 100), 1, 100);
+    }
+
+    private static void SetWindowBrightness(Window window, float value)
+    {
+        var attributes = window.Attributes!;
+        if (attributes.ScreenBrightness == value) return;
+        attributes.ScreenBrightness = value;
+        window.Attributes = attributes;
+    }
+
+    private int SetPreviewLevel(bool brightness, int percent)
+    {
+        int level = Math.Clamp(percent, brightness ? 1 : 0, 100);
+        if (brightness) SetWindowBrightness(Window!, level / 100f);
+        else
+        {
+            _previewVolume = level;
+            if (_playback is { } playback && playback.Player.Volume != level) playback.Player.Volume = level;
+        }
+        return PreviewLevel(brightness);
+    }
+
+    private void ShowPreviewLevels()
+    {
+        var panel = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        panel.SetPadding(Dp(22), Dp(12), Dp(22), 0);
+        AlertDialog? dialog = null;
+        foreach (bool brightness in new[] { false, true })
+        {
+            string name = brightness ? "亮度" : "音量";
+            int level = PreviewLevel(brightness);
+            var label = Label($"{name} {level}%", 15);
+            var slider = new SeekBar(this) { Max = 100, Progress = level, ContentDescription = name };
+            if (brightness) slider.Min = 1;
+            slider.ProgressChanged += (_, e) =>
+            {
+                if (!e.FromUser) return;
+                int actual = SetPreviewLevel(brightness, e.Progress);
+                label.Text = $"{name} {actual}%";
+                if (brightness && dialog?.Window is { } window)
+                    SetWindowBrightness(window, Window!.Attributes!.ScreenBrightness);
+            };
+            panel.AddView(label);
+            panel.AddView(slider, new LinearLayout.LayoutParams(-1, Dp(48)));
+        }
+        panel.AddView(Label("画面左侧上下滑调亮度，右侧上下滑调音量。", 13));
+        dialog = new AlertDialog.Builder(this)!.SetTitle("音量与亮度")!.SetView(panel)!
+            .SetNeutralButton("跟随系统亮度", (_, _) => SetWindowBrightness(Window!, -1f))!
+            .SetPositiveButton("完成", (_, _) => { })!.Show();
+        if (dialog?.Window is { } dialogWindow) SetWindowBrightness(dialogWindow, Window!.Attributes!.ScreenBrightness);
+    }
+
     private void ShowPlaybackOptions()
     {
         string[] items = [$"播放倍速  ·  {_preferences.Rate:0.##}×", $"跳转间隔  ·  {_preferences.SeekSeconds} 秒",
-            $"后退 {_preferences.SeekSeconds} 秒", $"快进 {_preferences.SeekSeconds} 秒", "停止播放"];
+            $"后退 {_preferences.SeekSeconds} 秒", $"快进 {_preferences.SeekSeconds} 秒", "停止播放", "音量与亮度"];
         new AlertDialog.Builder(this)!.SetItems(items, (_, e) =>
         {
             switch (e.Which)
@@ -361,6 +441,7 @@ public sealed partial class MainActivity
                 case 2: SeekTo(_preferences.SeekTarget(AtEnd ? MediaLength : _playback!.Player.Time, MediaLength, -1)); break;
                 case 3: _playback?.Skip(1); break;
                 case 4: _ = Stop(); break;
+                case 5: ShowPreviewLevels(); break;
             }
         })!.Show();
     }

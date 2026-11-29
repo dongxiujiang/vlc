@@ -180,7 +180,7 @@ public sealed partial class MainActivity : Activity
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
     }
-    private void ShowLibrary() { _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
+    private void ShowLibrary() { SetWindowBrightness(Window!, -1f); _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
     private void ShowPlayer()
     {
         if (_currentSource is null) return;
@@ -483,8 +483,10 @@ public sealed partial class MainActivity : Activity
             // Release it before the foreground player opens the selected media.
             await Task.WhenAll(_pending.ToArray());
             op.Token.ThrowIfCancellationRequested();
+            _playback.Player.Volume = _previewVolume;
             await _playback.PlayAsync(source, _password, op.Token, start);
             op.Token.ThrowIfCancellationRequested();
+            if (_playback.Player.Volume != _previewVolume) _playback.Player.Volume = _previewVolume;
             if (_restartTarget is { } latest && latest != start) _playback.Player.Time = latest;
             if (!_destroyed)
             {
