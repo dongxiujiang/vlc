@@ -20,7 +20,11 @@ public sealed partial class MainActivity
         if (_operation is not null) return;
         if (!_selecting)
         {
-            if (!_adapter.Items.Any(s => !s.IsEncrypted)) { Pick(PickOriginal); return; }
+            if (VisibleOriginals().Length == 0)
+            {
+                _status.Text = "当前列表没有可加密的普通文件。可更换读取目录、打开文件或清除搜索。";
+                return;
+            }
             StartSelection([]); return;
         }
         var files = _adapter.Items.Where(s => !s.IsEncrypted && _selected.Contains(s.Id)).ToArray();
@@ -35,7 +39,7 @@ public sealed partial class MainActivity
         var originals = files.Where(file => !file.IsEncrypted).ToArray();
         foreach (var file in originals) _selected.Add(file.Id);
         Add(originals);
-        _status.Text = "勾选列表中的文件，或点「添加文件」，选好后点「确认」。";
+        _status.Text = "勾选普通文件或点「全选」，然后点下方的「确认」。";
     }
 
     private void ToggleSelected(MediaSource file)
@@ -77,6 +81,8 @@ public sealed partial class MainActivity
 
     private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false, bool deleteOriginal = false, int workers = 0)
     {
+        if (output is null && _preferences.EncryptionOutputFolder is { } saved && Uri.Parse(saved) is { } tree)
+            output = DocumentsContract.BuildDocumentUriUsingTree(tree, DocumentsContract.GetTreeDocumentId(tree));
         if (files.Any(s => s.IsEncrypted)) { _status.Text = "请选择尚未加密的音视频文件。"; return; }
         // A single-document grant cannot authorize writing to its siblings.
         if (output is null && files.Any(s => s.ParentId is null))

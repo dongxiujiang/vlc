@@ -14,7 +14,12 @@ public sealed record MediaSource(string Id, string DisplayName, long Size, Func<
     // File identity is bound to the authenticated, per-encryption-random header, not only the filename.
     public string Fingerprint()
     {
-        using var input = Open(); Span<byte> header = stackalloc byte[128]; input.ReadExactly(header);
+        using var input = Open();
+        return Fingerprint(input);
+    }
+    public static string Fingerprint(Stream input)
+    {
+        Span<byte> header = stackalloc byte[128]; input.ReadExactly(header);
         if (!header[..8].SequenceEqual("VLTAV002"u8)) throw new InvalidDataException("不是加密媒体格式。");
         return Convert.ToHexString(SHA256.HashData(header));
     }

@@ -91,13 +91,16 @@ internal sealed class DocumentAccess(ContentResolver resolver)
                 }
             }
             token.ThrowIfCancellationRequested();
+            string identity;
             using (var written = OpenDocument(output, true))
+            {
                 if (written.Length != required) throw new IOException("写入的密文长度异常，源文件已保留。");
+                identity = MediaSource.Fingerprint(written);
+            }
             if (canRename)
             {
                 lock (_outputNames)
-                    output = DocumentsContract.RenameDocument(resolver, output, AvailableDocumentName(directory, name, token))
-                        ?? throw new IOException("密文已写入，但未能完成命名。");
+                    output = RenameVerified(directory, output, AvailableDocumentName(directory, name, token), identity, required);
             }
             var saved = Media(output);
             if (!saved.IsEncrypted) throw new IOException("目标目录未保留 .dx 后缀。");
@@ -120,9 +123,40 @@ internal sealed class DocumentAccess(ContentResolver resolver)
     {
         if (!file.IsEncrypted || file.ParentId is null || Uri.Parse(file.Id) is not { Scheme: "content" } uri)
             throw new IOException("请通过「选择文件夹」授予此目录写入权限。");
-        var renamed = DocumentsContract.RenameDocument(resolver, uri, newName)
-            ?? throw new IOException("存储服务不允许重命名。");
+        var renamed = RenameVerified(Uri.Parse(file.ParentId)!, uri, newName, file.Fingerprint(), file.Size);
         return Media(renamed) with { ParentId = file.ParentId };
+    }
+
+    private Uri RenameVerified(Uri directory, Uri old, string name, string fingerprint, long size)
+    {
+        try
+        {
+            if (DocumentsContract.RenameDocument(resolver, old, name) is { } renamed) return renamed;
+        }
+        catch (Exception e) when (e is Java.Lang.RuntimeException or Java.IO.IOException or IOException)
+        {
+            // Some providers commit the rename, then fail while resolving the previous document ID.
+            if (FindRenamed() is { } recovered) return recovered;
+            throw;
+        }
+        return FindRenamed() ?? throw new IOException("存储服务未完成重命名。");
+
+        Uri? FindRenamed()
+        {
+            var children = DocumentsContract.BuildChildDocumentsUriUsingTree(directory, DocumentsContract.GetDocumentId(directory)!)!;
+            using var cursor = resolver.Query(children, new[] { DocumentsContract.Document.ColumnDocumentId, DocumentsContract.Document.ColumnDisplayName }, null, null, null);
+            Uri? candidate = null;
+            while (cursor?.MoveToNext() == true)
+            {
+                string id = cursor.GetString(0)!;
+                string? currentName = cursor.GetString(1);
+                if (id == DocumentsContract.GetDocumentId(old) && currentName != name) return null;
+                if (currentName == name) candidate = DocumentsContract.BuildDocumentUriUsingTree(directory, id);
+            }
+            if (candidate is null) return null;
+            using var stream = OpenDocument(candidate, true);
+            return (size < 0 || stream.Length == size) && MediaSource.Fingerprint(stream) == fingerprint ? candidate : null;
+        }
     }
 
     private string AvailableDocumentName(Uri directory, string name, CancellationToken token)

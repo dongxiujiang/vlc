@@ -9,6 +9,7 @@ public sealed record PlaybackPreferences
     public int SeekSeconds { get; init; } = 10;
     public bool RecursiveFolders { get; init; } = true;
     public string? LastFolder { get; init; }
+    public string? EncryptionOutputFolder { get; init; }
     public PlaybackPreferences Validate() => this with
     {
         Rate = Rates.Contains(Rate) ? Rate : 1f,

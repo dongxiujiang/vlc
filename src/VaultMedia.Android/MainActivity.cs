@@ -40,7 +40,9 @@ public sealed partial class MainActivity : Activity
     private View _emptyState = null!;
     private TextView _libraryCount = null!, _playingTitle = null!, _miniTitle = null!;
     private ImageButton _playToggle = null!, _miniToggle = null!;
-    private Button _cancelTask = null!, _folderButton = null!;
+    private Button _cancelTask = null!;
+    private TextView _emptyTitle = null!, _emptyDetail = null!;
+    private Button _emptyPick = null!;
     private MediaSource? _currentSource;
     private CancellationTokenSource? _openingPlayback;
     private bool _playerExpanded;
@@ -58,7 +60,7 @@ public sealed partial class MainActivity : Activity
         VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
         _preferences = PlaybackPreferences.Load(SettingsPath); _documents = new(ContentResolver!);
         _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
-        _adapter = new(this, RequestPreview, file => { if (_selecting) ToggleSelected(file); else BeginExport(file); }); _adapter.Changed += RefreshLibrary; BuildLayout();
+        _adapter = new(this, RequestPreview, file => { if (_selecting) ToggleSelected(file); else BeginExport(file); }, ConfirmDelete); _adapter.Changed += RefreshLibrary; BuildLayout();
         try
         {
             LibVLCSharp.Shared.Core.Initialize(); _vlc = new("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--avcodec-hw=any");
@@ -93,7 +95,7 @@ public sealed partial class MainActivity : Activity
         var titles = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; titles.SetPadding(Dp(12), 0, 0, 0);
         var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label("VaultMedia", 11, Muted));
         _appBar.AddView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-        _appBar.AddView(IconButton(PlayerSymbol.File, "打开媒体文件", () => Pick(PickMedia)));
+        _appBar.AddView(Button("打开文件", () => Pick(PickMedia)));
         _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
         root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(68)));
 
@@ -102,9 +104,8 @@ public sealed partial class MainActivity : Activity
         _passwordBox = new EditText(this) { Hint = "输入文件密码", TextSize = 14, InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants };
         _passwordBox.SetSingleLine(true); _passwordBox.SetTextColor(Ink); _passwordBox.SetHintTextColor(Muted);
         _passwordRow.AddView(_passwordBox, new LinearLayout.LayoutParams(0, Dp(48), 1));
-        _passwordRow.AddView(Button("解锁", () => _ = UnlockVisibleFiles(), true), new LinearLayout.LayoutParams(Dp(72), Dp(48)));
-
-        root.AddView(_passwordRow);
+        _passwordBox.ImeOptions = Android.Views.InputMethods.ImeAction.Done;
+        _passwordBox.EditorAction += (_, e) => { if (e.ActionId == Android.Views.InputMethods.ImeAction.Done) { e.Handled = true; _ = UnlockVisibleFiles(); } };
 
         var body = new FrameLayout(this);
         BuildPlayer();
@@ -123,15 +124,16 @@ public sealed partial class MainActivity : Activity
         _randomNames = Button("批量随机命名", ConfirmRandomNames);
         section.AddView(_randomNames);
         _libraryCount = Label("0 项", 12, Muted); section.AddView(_libraryCount); library.AddView(section);
-        _list = new ListView(this) { Adapter = _adapter, DividerHeight = 0, Background = null }; _list.SetClipToPadding(false); _list.SetPadding(0, 0, 0, Dp(12));
-        _list.ItemClick += (_, e) => { var file = _adapter[e.Position]; if (_selecting) ToggleSelected(file); else _ = Play(file); };
-        _list.ItemLongClick += (_, e) => { if (_selecting) ToggleSelected(_adapter[e.Position]); else BeginExport(_adapter[e.Position]); e.Handled = true; };
+        _list = new SwipeMediaList(this, _adapter, () => !_selecting && _operation is null) { Adapter = _adapter, DividerHeight = 0, Background = null }; _list.SetClipToPadding(false); _list.SetPadding(0, 0, 0, Dp(12));
+        _list.ItemClick += (_, e) => { var file = _adapter[e.Position]; if (_adapter.CloseDelete()) return; if (_selecting) ToggleSelected(file); else _ = Play(file); };
+        _list.ItemLongClick += (_, e) => { FileActions(_adapter[e.Position]); e.Handled = true; };
         var listArea = new FrameLayout(this); listArea.AddView(_list, new FrameLayout.LayoutParams(-1, -1));
         var empty = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; empty.SetGravity(GravityFlags.Center); empty.SetPadding(Dp(28), Dp(20), Dp(28), Dp(20));
         var emptyIcon = new ImageView(this); emptyIcon.SetImageDrawable(new PlayerIcon(PlayerSymbol.Folder, Color.Rgb(201, 205, 210), Dp(56))); empty.AddView(emptyIcon, new LinearLayout.LayoutParams(Dp(60), Dp(60)));
-        var emptyTitle = Label("添加你的媒体", 19); emptyTitle.Gravity = GravityFlags.Center; emptyTitle.SetPadding(0, Dp(20), 0, Dp(8)); empty.AddView(emptyTitle);
-        var emptyDetail = Label("普通音视频可直接播放；已有的加密文件用文件密码解锁。", 13, Muted); emptyDetail.Gravity = GravityFlags.Center; emptyDetail.SetPadding(0, 0, 0, Dp(16)); empty.AddView(emptyDetail);
-        empty.AddView(Button("选择媒体文件夹", () => Pick(PickTree), true)); _emptyState = empty; listArea.AddView(empty, new FrameLayout.LayoutParams(-1, -1));
+        _emptyTitle = Label("", 19); _emptyTitle.Gravity = GravityFlags.Center; _emptyTitle.SetPadding(0, Dp(20), 0, Dp(8)); empty.AddView(_emptyTitle);
+        _emptyDetail = Label("", 13, Muted); _emptyDetail.Gravity = GravityFlags.Center; _emptyDetail.SetPadding(0, 0, 0, Dp(16)); empty.AddView(_emptyDetail);
+        _emptyPick = Button("选择媒体文件夹", () => Pick(PickTree), true);
+        empty.AddView(_emptyPick); _emptyState = empty; listArea.AddView(empty, new FrameLayout.LayoutParams(-1, -1));
         library.AddView(listArea, new LinearLayout.LayoutParams(-1, 0, 1)); _libraryPane.AddView(library, new FrameLayout.LayoutParams(-1, -1));
         body.AddView(_playerPane, new FrameLayout.LayoutParams(-1, -1));
         body.AddView(_libraryPane, new FrameLayout.LayoutParams(-1, -1));
@@ -154,10 +156,11 @@ public sealed partial class MainActivity : Activity
         statusRow.AddView(_status, new LinearLayout.LayoutParams(0, -2, 1)); _cancelTask = Button("取消", () => { if (_selecting) EndSelection(); else _operation?.Cancel(); }); _cancelTask.Visibility = ViewStates.Gone;
         statusRow.AddView(_cancelTask, new LinearLayout.LayoutParams(Dp(72), Dp(48))); root.AddView(statusRow);
         _navigation = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _navigation.SetBackgroundColor(Color.Rgb(250, 250, 250));
-        _navigation.AddView(NavigationButton("媒体库", PlayerSymbol.List, ShowLibrary, true), new LinearLayout.LayoutParams(0, Dp(64), 1));
-        _folderButton = NavigationButton("选择文件夹", PlayerSymbol.Folder, () => Pick(_selecting ? PickOriginal : PickTree));
-        _navigation.AddView(_folderButton, new LinearLayout.LayoutParams(0, Dp(64), 1));
-        _import = NavigationButton("多选加密", PlayerSymbol.Import, SelectForEncryption); _navigation.AddView(_import, new LinearLayout.LayoutParams(0, Dp(64), 1)); root.AddView(_navigation);
+        root.AddView(_passwordRow);
+        _navigation.AddView(NavigationButton("读取目录", PlayerSymbol.Folder, () => Pick(PickTree)), new LinearLayout.LayoutParams(0, Dp(64), 1));
+        _navigation.AddView(NavigationButton("加密输出目录", PlayerSymbol.Import, OutputOptions), new LinearLayout.LayoutParams(0, Dp(64), 1));
+        _import = NavigationButton("多选加密", PlayerSymbol.Lock, SelectForEncryption); _navigation.AddView(_import, new LinearLayout.LayoutParams(0, Dp(64), 1));
+        _navigation.AddView(NavigationButton("解锁预览", PlayerSymbol.Play, () => { if (_encryptedFiles.Count > 0) _ = UnlockVisibleFiles(); else _status.Text = "当前目录没有 .dx 文件。"; }), new LinearLayout.LayoutParams(0, Dp(64), 1)); root.AddView(_navigation);
         SetContentView(root); root.RequestApplyInsets(); _adapter.SetQuery(_query); RefreshLibrary(); UpdatePresentation();
     }
     private void BeginExport(MediaSource source)
@@ -175,6 +178,13 @@ public sealed partial class MainActivity : Activity
         _allFiles.Text = eligible.Length > 0 && eligible.All(s => _selected.Contains(s.Id)) ? "取消全选" : "全选";
         _randomNames.Visibility = !_selecting && _scannedTree is not null && _adapter.Items.Any(s => s.IsEncrypted) ? ViewStates.Visible : ViewStates.Gone;
         _emptyState.Visibility = _adapter.Items.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
+        if (_adapter.Items.Count == 0)
+        {
+            bool locked = _encryptedFiles.Count > 0;
+            _emptyTitle.Text = locked ? $"发现 {_encryptedFiles.Count} 个加密文件" : "添加你的媒体";
+            _emptyDetail.Text = locked ? "点下方「解锁预览」加载媒体。" : "选择读取目录以加载音视频和 .dx 文件。";
+            _emptyPick.Visibility = locked ? ViewStates.Gone : ViewStates.Visible;
+        }
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
     }
@@ -211,7 +221,6 @@ public sealed partial class MainActivity : Activity
     private void UpdateTrackButtons()
     {
         if (_import is not null) _import.Text = _selecting ? $"确认 ({_selected.Count})" : "多选加密";
-        if (_folderButton is not null) _folderButton.Text = _selecting ? "添加文件" : "选择文件夹";
         var index = _adapter.IndexOf(_currentSource?.Id);
         _previous.Enabled = index > 0;
         _next.Enabled = index >= 0 && index + 1 < _adapter.Count;
@@ -239,6 +248,7 @@ public sealed partial class MainActivity : Activity
             ? SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky : SystemUiFlags.LightStatusBar | SystemUiFlags.LightNavigationBar;
         foreach (var control in _playerControls) control.Visibility = _playerExpanded && _controlsVisible ? ViewStates.Visible : ViewStates.Gone;
         if (_playerExpanded) _passwordRow.Visibility = ViewStates.Gone;
+        else if (!_selecting && _encryptedFiles.Count > _adapter.Items.Count(s => s.IsEncrypted)) _passwordRow.Visibility = ViewStates.Visible;
         _statusRow.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         UpdateTrackButtons();
         _miniPlayer.Visibility = !_playerExpanded && _currentSource is not null ? ViewStates.Visible : ViewStates.Gone;
@@ -273,10 +283,13 @@ public sealed partial class MainActivity : Activity
     private void Pick(int request)
     {
         if (_operation is not null) return;
-        var intent = new Intent(request == PickTree ? Intent.ActionOpenDocumentTree : Intent.ActionOpenDocument);
+        bool directory = request is PickTree or PickDefaultOutput;
+        var intent = new Intent(directory ? Intent.ActionOpenDocumentTree : Intent.ActionOpenDocument);
         intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantPersistableUriPermission);
         intent.AddFlags(ActivityFlags.GrantWriteUriPermission);
-        if (request != PickTree)
+        if (directory && (request == PickDefaultOutput ? _preferences.EncryptionOutputFolder ?? _preferences.LastFolder : _preferences.LastFolder) is { } initial)
+            intent.PutExtra(Android.Provider.DocumentsContract.ExtraInitialUri, Uri.Parse(initial));
+        if (!directory)
         {
             intent.AddCategory(Intent.CategoryOpenable); intent.SetType("*/*"); intent.PutExtra(Intent.ExtraAllowMultiple, true);
         }
@@ -290,6 +303,14 @@ public sealed partial class MainActivity : Activity
         try
         {
             if (requestCode == ExportCiphertext && data.Data is { } output) { await Export(output); return; }
+            if (requestCode == PickDefaultOutput && data.Data is { } dest)
+            {
+                var flags = data.Flags & (ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
+                if (!flags.HasFlag(ActivityFlags.GrantWriteUriPermission)) throw new IOException("所选目录未授予写入权限。");
+                ContentResolver!.TakePersistableUriPermission(dest, flags);
+                SaveOutput(dest.ToString());
+                return;
+            }
             if (requestCode == PickOutput && data.Data is { } folder)
             {
                 var inputs = _choosingOutput; _choosingOutput = [];
@@ -347,11 +368,11 @@ public sealed partial class MainActivity : Activity
                 var oldFolder = _preferences.LastFolder;
                 if (oldFolder != tree.ToString()) await ClearUnlock();
                 _preferences = _preferences with { LastFolder = tree.ToString() }; _preferences.Save(SettingsPath);
-                if (oldFolder != null && oldFolder != _preferences.LastFolder && Uri.Parse(oldFolder) is { } oldTree)
-                    try { ContentResolver!.ReleasePersistableUriPermission(oldTree, ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission); } catch (Java.Lang.SecurityException) { }
+                ReleaseUnusedFolder(oldFolder);
             }
             _scannedTree = tree;
             _adapter.Items.Clear(); _encryptedFiles.Clear();
+            _passwordRow.Visibility = ViewStates.Gone;
             Add(sources);
             if (_password.Length > 0) await RevealEncrypted(op.Token);
             else _status.Text = $"普通媒体 {_adapter.Items.Count} 项，加密文件 {_encryptedFiles.Count} 项。输入文件密码可显示加密项。";

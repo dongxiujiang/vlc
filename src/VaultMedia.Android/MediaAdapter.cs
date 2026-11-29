@@ -7,8 +7,11 @@ using Android.Widget;
 using VaultMedia.Library;
 namespace VaultMedia.AndroidClient;
 
-internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder, MediaSource> request, Action<MediaSource>? export = null) : BaseAdapter<MediaSource>
+internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder, MediaSource> request, Action<MediaSource> export, Action<MediaSource> delete) : BaseAdapter<MediaSource>
 {
+    private string? _deleteId;
+    public void ShowDelete(string? id) { _deleteId = id; NotifyDataSetChanged(); }
+    public bool CloseDelete() { if (_deleteId is null) return false; ShowDelete(null); return true; }
     public IReadOnlySet<string>? Selection { get; set; }
     public List<MediaSource> Items { get; } = [];
     private readonly List<MediaSource> _visible = [];
@@ -21,6 +24,7 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
     public new void NotifyDataSetChanged()
     {
         _visible.Clear(); _visible.AddRange(Items.Where(s => s.DisplayName.Contains(_query, StringComparison.OrdinalIgnoreCase)));
+        if (Selection is not null || IndexOf(_deleteId) < 0) _deleteId = null;
         base.NotifyDataSetChanged(); Changed?.Invoke();
     }
     public override long GetItemId(int position) => position;
@@ -42,7 +46,10 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
             root.AddView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
             var more = new ImageButton(activity) { ContentDescription = "导出加密文件", Background = null, Focusable = false };
             more.SetImageDrawable(new PlayerIcon(PlayerSymbol.Import, Color.Rgb(138, 143, 150), Dp(19))); more.SetPadding(Dp(14), Dp(14), Dp(14), Dp(14)); root.AddView(more, new LinearLayout.LayoutParams(Dp(48), Dp(48)));
-            var created = new Holder(root, image, title, detail, more, check); more.Click += (_, _) => { if (created.Source is { } source) export?.Invoke(source); };
+            var remove = new Button(activity) { Text = "删除", Focusable = false, Visibility = ViewStates.Gone };
+            remove.SetTextColor(Color.White); remove.SetBackgroundColor(Color.Rgb(179, 38, 30)); root.AddView(remove, new LinearLayout.LayoutParams(Dp(76), Dp(56)));
+            var created = new Holder(root, image, title, detail, more, check, remove); more.Click += (_, _) => { if (created.Source is { } source) export(source); };
+            remove.Click += (_, _) => { if (created.Source is { } source && source.Id == _deleteId) delete(source); };
             check.Click += (_, _) => { if (created.Source is { IsEncrypted: false } file && Selection is not null) export?.Invoke(file); };
             holder = created; root.Tag = holder;
         }
@@ -51,7 +58,8 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
         holder.Source = item;
         holder.Check.Visibility = Selection is not null && !item.IsEncrypted ? ViewStates.Visible : ViewStates.Gone;
         holder.Check.Checked = Selection?.Contains(item.Id) == true;
-        holder.Action.Visibility = Selection is null ? ViewStates.Visible : ViewStates.Gone;
+        holder.Delete.Visibility = _deleteId == item.Id ? ViewStates.Visible : ViewStates.Gone;
+        holder.Action.Visibility = Selection is null && _deleteId != item.Id ? ViewStates.Visible : ViewStates.Gone;
         holder.Check.ContentDescription = $"选择 {item.DisplayName}";
         holder.Action.SetImageDrawable(new PlayerIcon(item.IsEncrypted ? PlayerSymbol.Import : PlayerSymbol.Lock, Color.Rgb(95, 98, 105), Dp(19)));
         holder.Action.ContentDescription = item.IsEncrypted ? "导出加密文件" : "加密此文件";
@@ -65,8 +73,9 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
         request(holder, item); return holder.Root;
     }
     private int Dp(int n) => (int)(n * activity.Resources!.DisplayMetrics!.Density);
-    internal sealed class Holder(View root, ImageView image, TextView title, TextView detail, ImageButton action, CheckBox check) : Java.Lang.Object
+    internal sealed class Holder(View root, ImageView image, TextView title, TextView detail, ImageButton action, CheckBox check, Button deleteButton) : Java.Lang.Object
     {
+        public Button Delete { get; } = deleteButton;
         public bool PreviewReady { get; set; }
         public MediaSource? Source { get; set; }
         public CheckBox Check { get; } = check;
