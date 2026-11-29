@@ -23,7 +23,9 @@ public sealed partial class MainActivity
     private bool _horizontal, _vertical, _ignoreTouch;
     private bool _adjustBrightness;
     private int _levelAtTouch;
-    private int _previewVolume = 100;
+    private const Android.Media.Stream MediaStream = Android.Media.Stream.Music;
+    private Android.Media.AudioManager _audio = null!;
+    private Action? _refreshVolumePanel;
     private Java.Lang.Runnable _startHold = null!;
     private float? _rateBeforeHold;
     private FrameLayout _videoViewport = null!;
@@ -244,9 +246,7 @@ public sealed partial class MainActivity
     private void TickPlayer(bool playing)
     {
         if (_playback!.Player.Length is > 0 and var durationMs) _knownLength = durationMs;
-        // VLC can recreate the audio output after the Playing event, especially for streamed media.
-        if (playing && _playback.Player.Volume is >= 0 and var actual && actual != _previewVolume)
-            _playback.Player.Volume = _previewVolume;
+        _refreshVolumePanel?.Invoke();
         if (!_controlsVisible || _dragging) return;
         if (playing && SystemClock.UptimeMillis() >= _hideAt)
         {
@@ -358,7 +358,11 @@ public sealed partial class MainActivity
 
     private int PreviewLevel(bool brightness)
     {
-        if (!brightness) return _previewVolume;
+        if (!brightness)
+        {
+            int maximum = _audio.GetStreamMaxVolume(MediaStream);
+            return maximum > 0 ? (int)Math.Round(100d * _audio.GetStreamVolume(MediaStream) / maximum) : 0;
+        }
         float level = Window!.Attributes!.ScreenBrightness;
         if (level < 0)
             level = Android.Provider.Settings.System.GetInt(ContentResolver, Android.Provider.Settings.System.ScreenBrightness, 128) / 255f;
@@ -377,10 +381,16 @@ public sealed partial class MainActivity
     {
         int level = Math.Clamp(percent, brightness ? 1 : 0, 100);
         if (brightness) SetWindowBrightness(Window!, level / 100f);
-        else
+        else if (!_audio.IsVolumeFixed)
         {
-            _previewVolume = level;
-            if (_playback is { } playback && playback.Player.Volume != level) playback.Player.Volume = level;
+            int maximum = _audio.GetStreamMaxVolume(MediaStream);
+            int minimum = OperatingSystem.IsAndroidVersionAtLeast(28) ? _audio.GetStreamMinVolume(MediaStream) : 0;
+            int step = Math.Clamp((int)Math.Round(maximum * level / 100d), minimum, maximum);
+            if (step != _audio.GetStreamVolume(MediaStream))
+            {
+                try { _audio.SetStreamVolume(MediaStream, step, 0); }
+                catch (Java.Lang.SecurityException) { /* System audio policy can restrict the active output. */ }
+            }
         }
         return PreviewLevel(brightness);
     }
@@ -397,6 +407,17 @@ public sealed partial class MainActivity
             var label = Label($"{name} {level}%", 15);
             var slider = new SeekBar(this) { Max = 100, Progress = level, ContentDescription = name };
             if (brightness) slider.Min = 1;
+            else
+            {
+                slider.Enabled = !_audio.IsVolumeFixed;
+                _refreshVolumePanel = () =>
+                {
+                    int current = PreviewLevel(false);
+                    if (!slider.Pressed && slider.Progress != current) slider.Progress = current;
+                    string text = $"音量 {current}%";
+                    if (label.Text != text) label.Text = text;
+                };
+            }
             slider.ProgressChanged += (_, e) =>
             {
                 if (!e.FromUser) return;
@@ -408,10 +429,15 @@ public sealed partial class MainActivity
             panel.AddView(label);
             panel.AddView(slider, new LinearLayout.LayoutParams(-1, Dp(48)));
         }
-        panel.AddView(Label("画面左侧上下滑调亮度，右侧上下滑调音量。", 13));
+        panel.AddView(Label("画面右侧上下滑可调手机媒体音量，左侧上下滑可调亮度。", 13));
         dialog = new AlertDialog.Builder(this)!.SetTitle("音量与亮度")!.SetView(panel)!
             .SetNeutralButton("跟随系统亮度", (_, _) => SetWindowBrightness(Window!, -1f))!
             .SetPositiveButton("完成", (_, _) => { })!.Show();
+        if (dialog is not null)
+        {
+            dialog.VolumeControlStream = MediaStream;
+            dialog.DismissEvent += (_, _) => _refreshVolumePanel = null;
+        }
         if (dialog?.Window is { } dialogWindow) SetWindowBrightness(dialogWindow, Window!.Attributes!.ScreenBrightness);
     }
 

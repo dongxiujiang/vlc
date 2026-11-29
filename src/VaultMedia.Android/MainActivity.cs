@@ -57,6 +57,8 @@ public sealed partial class MainActivity : Activity
     protected override async void OnCreate(Bundle? saved)
     {
         base.OnCreate(saved);
+        _audio = (Android.Media.AudioManager)GetSystemService(AudioService)!;
+        VolumeControlStream = MediaStream;
         VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
         _preferences = PlaybackPreferences.Load(SettingsPath); _documents = new(ContentResolver!);
         _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
@@ -483,10 +485,8 @@ public sealed partial class MainActivity : Activity
             // Release it before the foreground player opens the selected media.
             await Task.WhenAll(_pending.ToArray());
             op.Token.ThrowIfCancellationRequested();
-            _playback.Player.Volume = _previewVolume;
             await _playback.PlayAsync(source, _password, op.Token, start);
             op.Token.ThrowIfCancellationRequested();
-            if (_playback.Player.Volume != _previewVolume) _playback.Player.Volume = _previewVolume;
             if (_restartTarget is { } latest && latest != start) _playback.Player.Time = latest;
             if (!_destroyed)
             {
