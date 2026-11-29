@@ -24,9 +24,10 @@ public sealed partial class MainActivity
     private void SaveOutput(string? uri)
     {
         var previous = _preferences.EncryptionOutputFolder;
-        var updated = _preferences with { EncryptionOutputFolder = uri };
+        var updated = _preferences with { EncryptionOutputFolder = uri, ChoseEncryptionDestination = true };
         updated.Save(SettingsPath); _preferences = updated;
         ReleaseUnusedFolder(previous);
+        if (_vaultMode) _ = ChangeMode(true, null, force: true, prompt: false);
         _status.Text = uri is null ? "加密文件将保存到各源文件所在目录。" : "已保存加密输出目录。";
     }
 

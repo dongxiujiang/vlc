@@ -109,7 +109,7 @@ public sealed partial class MainActivity
         if (_operation is not null) return;
         SavePosition();
         var dialog = new AlertDialog.Builder(this)!.SetTitle("播放历史")!.SetNegativeButton("关闭", (_, _) => { })!;
-        var entries = _history.ToArray();
+        var entries = _history.Where(h => _vaultMode ? _authenticated && h.Encrypted && _adapter.Items.Any(f => f.Id == h.Id) : !h.Encrypted).ToArray();
         if (_historyError is not null) dialog.SetMessage("无法读取本机播放历史：" + _historyError);
         else if (entries.Length == 0) dialog.SetMessage("播放过的媒体会出现在这里。");
         else

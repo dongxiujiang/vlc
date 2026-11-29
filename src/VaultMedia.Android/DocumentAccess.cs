@@ -23,7 +23,7 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             Path.GetExtension(name).ToLowerInvariant() is not (".mp4" or ".m4v" or ".mkv" or ".mov" or ".avi" or ".webm" or ".mp3" or ".m4a" or ".flac" or ".wav" or ".aac" or ".ogg")) return null;
         return new(uri.ToString()!, name, size, () => OpenDocument(uri, encrypted)) { IsEncrypted = encrypted };
     }
-    public IEnumerable<MediaSource> ScanTree(Uri tree, bool recursive, CancellationToken token)
+    public IEnumerable<MediaSource> ScanTree(Uri tree, bool recursive, CancellationToken token, bool? encrypted = null)
     {
         var pending = new Queue<string>(); var seen = new HashSet<string>();
         pending.Enqueue(DocumentsContract.GetTreeDocumentId(tree)!);
@@ -37,6 +37,7 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             {
                 token.ThrowIfCancellationRequested(); var id = cursor.GetString(0)!; var name = cursor.GetString(1) ?? "media";
                 if (cursor.GetString(2) == DocumentsContract.Document.MimeTypeDir) { if (recursive) pending.Enqueue(id); continue; }
+                if (encrypted.HasValue && name.EndsWith(".dx", StringComparison.OrdinalIgnoreCase) != encrypted.Value) continue;
                 var uri = DocumentsContract.BuildDocumentUriUsingTree(tree, id)!;
                 var source = Source(uri, name, cursor.IsNull(3) ? -1 : cursor.GetLong(3), cursor.GetString(2));
                 if (source is not null) yield return source with { ParentId = DocumentsContract.BuildDocumentUriUsingTree(tree, parent)!.ToString() };

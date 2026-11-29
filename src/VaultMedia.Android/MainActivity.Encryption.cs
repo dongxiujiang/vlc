@@ -81,6 +81,16 @@ public sealed partial class MainActivity
 
     private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false, bool deleteOriginal = false, int workers = 0)
     {
+        if (output is null && _preferences.EncryptionOutputFolder is null && !_preferences.ChoseEncryptionDestination)
+        {
+            new AlertDialog.Builder(this)!.SetTitle("加密文件保存到哪里？")!
+                .SetItems(new[] { "选择独立加密输出目录", "保存在源文件旁" }, (_, e) =>
+                {
+                    if (e.Which == 0) { _passwordOutput = usePassword; ChooseOutput(files, deleteOriginal, workers); }
+                    else { SaveOutput(null); AskEncryptionPassword(files, null, usePassword, deleteOriginal, workers); }
+                })!.SetNegativeButton("取消", (_, _) => { })!.Show();
+            return;
+        }
         if (output is null && _preferences.EncryptionOutputFolder is { } saved && Uri.Parse(saved) is { } tree)
             output = DocumentsContract.BuildDocumentUriUsingTree(tree, DocumentsContract.GetTreeDocumentId(tree));
         if (files.Any(s => s.IsEncrypted)) { _status.Text = "请选择尚未加密的音视频文件。"; return; }
@@ -190,6 +200,7 @@ public sealed partial class MainActivity
         Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
         int done = 0, attempted = 0, failed = 0, deleted = 0;
         string? firstError = null;
+        string? completedTree = null;
         var active = new SortedDictionary<int, (bool Verify, int Percent)>();
         Uri Destination(MediaSource source) => output ?? Uri.Parse(source.ParentId!)!;
 
@@ -243,7 +254,7 @@ public sealed partial class MainActivity
             finally
             {
                 active.Remove(index);
-                if (saved is not null) { _encryptedFiles[saved.Id] = saved; done++; }
+                if (saved is not null) { completedTree ??= GrantFor(saved.Id); done++; }
                 if (removed)
                 {
                     deleted++;
@@ -265,8 +276,7 @@ public sealed partial class MainActivity
             await FileBatchScheduler.RunAsync(files, limit, file => DocumentAccess.AvailableBytes(Destination(file)), ProcessFile, op.Token);
             op.Token.ThrowIfCancellationRequested();
             if (_destroyed) return;
-            _passwordRow.Visibility = Android.Views.ViewStates.Visible;
-            _status.Text = $"共 {files.Length} 项，已保存 {done} 份加密副本。" + (deleteOriginal ? $"已删除 {deleted} 个源文件。" : "") + (failed == 0 ? "点解锁即可预览。" : $"{failed} 项失败，{files.Length - attempted} 项未处理。{firstError}");
+            _status.Text = $"共 {files.Length} 项，已保存 {done} 份加密副本。" + (deleteOriginal ? $"已删除 {deleted} 个源文件。" : "") + (failed == 0 ? "点「查看刚加密的文件」打开输出目录。" : $"{failed} 项失败，{files.Length - attempted} 项未处理。{firstError}");
         }
         catch (OperationCanceledException) when (op.IsCancellationRequested)
         {
@@ -274,15 +284,21 @@ public sealed partial class MainActivity
         }
         finally
         {
-            _operation = null;
             _encryptingBatch = false;
             if (!_destroyed)
             {
                 Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
-                if (_encryptedFiles.Count > 0) _passwordRow.Visibility = ViewStates.Visible;
+                if (completedTree is not null)
+                {
+                    _recentVault = completedTree;
+                    try { await Task.Run(() => RememberProof(completedTree, secret)); }
+                    catch (Exception) { _status.Text = "密文已保存。首次查看时请选择其中一份 .dx 验证。"; }
+                    _recentButton.Visibility = ViewStates.Visible;
+                }
                 _progress.Visibility = Android.Views.ViewStates.Gone;
                 _import.Enabled = true;
             }
+            _operation = null;
         }
     }
 
@@ -290,19 +306,10 @@ public sealed partial class MainActivity
     {
         var files = _encryptedFiles.Values.ToArray();
         var secret = _password;
-        int displayed = 0;
-        IProgress<int> progress = new Progress<int>(n =>
-        {
-            if (!_destroyed && n > displayed && !token.IsCancellationRequested && ReferenceEquals(_password, secret) && _operation is not null)
-            {
-                displayed = n;
-                _status.Text = $"正在解锁 {n}/{files.Length} 个加密文件…";
-            }
-        });
         var (matches, authFailed, invalid, unreadable) = await Task.Run(() =>
         {
             var matched = new bool[files.Length];
-            int auth = 0, format = 0, read = 0, finished = 0;
+            int auth = 0, format = 0, read = 0;
             var options = new ParallelOptions { MaxDegreeOfParallelism = DeviceWorkerLimit, CancellationToken = token };
             Parallel.For(0, files.Length, options, i =>
             {
@@ -323,7 +330,7 @@ public sealed partial class MainActivity
                 catch (Exception e) when (e is InvalidDataException or EndOfStreamException or OverflowException) { Interlocked.Increment(ref format); }
                 catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException
                     or Java.IO.IOException or Java.Lang.RuntimeException) { Interlocked.Increment(ref read); }
-                progress.Report(Interlocked.Increment(ref finished));
+
             });
             return (files.Where((_, i) => matched[i]).ToList(), auth, format, read);
         }, token);

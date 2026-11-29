@@ -1,0 +1,168 @@
+using Android.App;
+using Android.Content;
+using Android.Provider;
+using Android.Views;
+using Android.Widget;
+using System.Security.Cryptography;
+using System.Text;
+using VaultMedia.Core;
+using VaultMedia.Library;
+using Uri = Android.Net.Uri;
+
+namespace VaultMedia.AndroidClient;
+
+public sealed partial class MainActivity
+{
+    private const int PickVaultTree = 106, PickProof = 107;
+    private bool _vaultMode, _authenticated;
+    private string? _temporaryVault, _recentVault;
+    private MediaSource? _proofFile;
+    private TextView _folderLabel = null!;
+    private Button _recentButton = null!;
+    private Button _folderOptions = null!, _mainAction = null!, _sourceTab = null!, _vaultTab = null!, _openFile = null!;
+    private EditText _search = null!;
+    private string? VaultTree => _temporaryVault ?? _preferences.EncryptionOutputFolder ?? _preferences.LastFolder;
+
+    private void UpdateModeUi()
+    {
+        _recentButton.Visibility = !_playerExpanded && !_vaultMode && _recentVault is not null ? ViewStates.Visible : ViewStates.Gone;
+        _sourceTab.Selected = !_vaultMode; _vaultTab.Selected = _vaultMode;
+        _sourceTab.SetTextColor(_vaultMode ? Muted : Accent); _vaultTab.SetTextColor(_vaultMode ? Accent : Muted);
+        _openFile.Visibility = _vaultMode ? ViewStates.Gone : ViewStates.Visible;
+        _folderOptions.Text = _vaultMode ? "目录选项" : "更改";
+        var folder = _vaultMode ? VaultTree : _preferences.LastFolder;
+        string path = folder is null ? "未选择" : DocumentsContract.GetTreeDocumentId(Uri.Parse(folder)) ?? folder;
+        _folderLabel.Text = (_vaultMode ? "密文目录 · " : "读取目录 · ") + path;
+        _folderLabel.ContentDescription = _folderLabel.Text;
+        _mainAction.Text = _vaultMode ? (_authenticated ? "切换密码" : "解锁") : _selecting ? $"加密所选 ({_selected.Count})" : "多选加密";
+        _libraryCount.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
+        _passwordRow.Visibility = _vaultMode && !_playerExpanded && !_authenticated ? ViewStates.Visible : ViewStates.Gone;
+        _emptyTitle.Text = _vaultMode ? (_authenticated ? "没有匹配的媒体" : "密文目录已锁定") : "选择要加密的文件";
+        _emptyDetail.Text = _vaultMode ? "使用文件密码或已绑定的指纹解锁。" : "从读取目录加载普通音视频。";
+        _emptyPick.Text = _vaultMode ? "目录选项" : "选择读取目录";
+    }
+
+    private void DirectoryOptions()
+    {
+        if (_operation is not null) return;
+        if (!_vaultMode) { Pick(PickTree); return; }
+        new AlertDialog.Builder(this)!.SetTitle("密文目录")!
+            .SetItems(new[] { "设置默认加密输出目录", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件" }, async (_, e) =>
+            {
+                if (e.Which == 0) OutputOptions();
+                else if (e.Which == 1) Pick(PickVaultTree);
+                else if (e.Which == 2) await ChangeMode(true, null, force: true);
+                else if (VaultTree is null) Pick(PickVaultTree);
+                else Pick(PickProof);
+            })!.SetNegativeButton("取消", (_, _) => { })!.Show();
+    }
+
+    private async Task ChangeMode(bool vault, string? temporary = null, bool force = false, bool prompt = true)
+    {
+        if (_operation is not null || (!force && _vaultMode == vault)) return;
+        using (var op = new CancellationTokenSource())
+        {
+            _operation = op;
+            try
+            {
+                if (_selecting) EndSelection();
+                _authenticated = false; _proofFile = null; _passwordBox.Text = "";
+                _vaultMode = vault; _temporaryVault = temporary; _scannedTree = null;
+                _adapter.Items.Clear(); _encryptedFiles.Clear(); _search.Text = "";
+                _status.Text = vault ? "解锁后读取目录。" : "点按预览，长按多选。";
+                _adapter.NotifyDataSetChanged();
+                await ClearUnlock();
+                if (_destroyed) return;
+                _preferences = _preferences with { BrowseCiphertext = vault }; _preferences.Save(SettingsPath);
+                _status.Text = vault ? "解锁后读取目录。" : "点按预览，长按多选。";
+                RefreshLibrary(); UpdatePresentation();
+            }
+            finally { _operation = null; }
+        }
+        if (!vault && _preferences.LastFolder is { } source) await ScanFolder(Uri.Parse(source)!, false);
+        else if (!vault && prompt) Pick(PickTree);
+        else if (vault && prompt && VaultTree is not null && ActiveBinding is not null) await UnlockVisibleFiles();
+    }
+
+    private async Task LibraryAction()
+    {
+        if (_operation is not null) return;
+        if (!_vaultMode) { SelectForEncryption(); return; }
+        if (VaultTree is null) { DirectoryOptions(); return; }
+        if (_authenticated)
+        {
+            await ChangeMode(true, _temporaryVault, force: true, prompt: false);
+            ShowPasswordEntry();
+        }
+        else await UnlockVisibleFiles();
+    }
+
+    private string ProofKey(string folder) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("VaultMedia directory authentication v1 " + folder)));
+
+    // A small authenticated container lets us check a password without listing the directory.
+    // The verifier list is itself protected by the existing Android Keystore storage.
+    private bool HasProof(string folder, char[] password)
+    {
+        string? records = _originalNames.Read(ProofKey(folder));
+        foreach (string record in (records ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            using var stream = new MemoryStream(Convert.FromBase64String(record));
+            try { EncryptedMediaStream.AuthenticateHeader(stream, password); return true; }
+            catch (CryptographicException) { }
+        }
+        return false;
+    }
+
+    private void RememberProof(string folder, char[] password)
+    {
+        if (HasProof(folder, password)) return;
+        string key = ProofKey(folder);
+        using var sample = new MemoryStream();
+        MediaEncryptor.EncryptTo(Stream.Null, 0, sample, password);
+        string record = Convert.ToBase64String(sample.ToArray());
+        string? previous = _originalNames.Read(key);
+        _originalNames.Write(key, previous is null ? record : record + "\n" + previous, replace: true);
+    }
+
+    private void SelectProof(Uri selected)
+    {
+        try
+        {
+            var tree = Uri.Parse(VaultTree!)!;
+            if (tree.Authority != selected.Authority || !DocumentsContract.IsDocumentUri(this, selected))
+                throw new IOException();
+            var parent = DocumentsContract.BuildDocumentUriUsingTree(tree, DocumentsContract.GetTreeDocumentId(tree))!;
+            var child = DocumentsContract.BuildDocumentUriUsingTree(tree, DocumentsContract.GetDocumentId(selected))!;
+            if (OperatingSystem.IsAndroidVersionAtLeast(29) && !DocumentsContract.IsChildDocument(ContentResolver!, parent, child)) throw new IOException();
+            var file = _documents.Media(child);
+            if (!file.IsEncrypted) throw new IOException();
+            _proofFile = file;
+            _passwordRow.Visibility = ViewStates.Visible;
+            _status.Text = "已选择验证文件。请输入它的文件密码或使用指纹。";
+        }
+        catch (Exception) { _status.Text = "请选择当前密文目录中的 .dx 文件。"; }
+    }
+
+    private async Task<bool> VerifyDirectory(string folder, char[] password, CancellationToken token)
+    {
+        var proof = _proofFile;
+        bool accepted = await Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (proof is null) return HasProof(folder, password);
+            using var stream = proof.Open();
+            try { EncryptedMediaStream.AuthenticateHeader(stream, password); }
+            catch (CryptographicException) { return false; }
+            RememberProof(folder, password);
+            return true;
+        }, token);
+        if (accepted) { _proofFile = null; return true; }
+        _status.Text = "未解锁。请核对文件密码，首次读取旧目录可验证其中一份 .dx。";
+        if (proof is null && !_destroyed)
+            new AlertDialog.Builder(this)!.SetTitle("验证文件密码")!
+                .SetMessage("如为已有密文或另一组密码，选择本目录中一份对应的 .dx 进行验证。")!
+                .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择验证文件", (_, _) => Pick(PickProof))!.Show();
+        return false;
+    }
+}

@@ -8,6 +8,8 @@ public sealed record PlaybackPreferences
     public float Rate { get; init; } = 1f;
     public int SeekSeconds { get; init; } = 10;
     public bool RecursiveFolders { get; init; } = true;
+    public bool ChoseEncryptionDestination { get; init; }
+    public bool? BrowseCiphertext { get; init; }
     public string? LastFolder { get; init; }
     public string? EncryptionOutputFolder { get; init; }
     public PlaybackPreferences Validate() => this with

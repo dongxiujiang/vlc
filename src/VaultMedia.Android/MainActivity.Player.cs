@@ -26,6 +26,9 @@ public sealed partial class MainActivity
     private const Android.Media.Stream MediaStream = Android.Media.Stream.Music;
     private Android.Media.AudioManager _audio = null!;
     private Action? _refreshVolumePanel;
+    private View _gestureSurface = null!;
+    private int _lastVolumePercent;
+    private long _volumeHintUntil;
     private Java.Lang.Runnable _startHold = null!;
     private float? _rateBeforeHold;
     private FrameLayout _videoViewport = null!;
@@ -72,6 +75,7 @@ public sealed partial class MainActivity
     [System.Runtime.Versioning.SupportedOSPlatform("android30.0")]
     private void ApplyMediaInsets(WindowInsets insets)
     {
+        SetGestureBottom(insets.GetInsets(WindowInsets.Type.SystemGestures()).Bottom);
         var safe = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
         if (!_playerExpanded)
         {
@@ -84,6 +88,15 @@ public sealed partial class MainActivity
             _playerControls[0].SetPadding(safe.Left + Dp(4), safe.Top, safe.Right + Dp(4), Dp(4));
             _playerControls[1].SetPadding(safe.Left + Dp(14), Dp(10), safe.Right + Dp(14), safe.Bottom + Dp(4));
         }
+    }
+
+    private void SetGestureBottom(int systemBottom)
+    {
+        if (_gestureSurface?.LayoutParameters is not FrameLayout.LayoutParams layout) return;
+        int bottom = Math.Max(Dp(64), systemBottom);
+        if (layout.BottomMargin == bottom) return;
+        layout.BottomMargin = bottom;
+        _gestureSurface.LayoutParameters = layout;
     }
 
     private bool AtEnd => _playback?.Player.State == VLCState.Ended;
@@ -161,10 +174,16 @@ public sealed partial class MainActivity
         _video = new VideoView(this);
         _videoViewport.AddView(_video, new FrameLayout.LayoutParams(-1, -1, GravityFlags.Center));
         _videoViewport.LayoutChange += (_, _) => FitVideo();
-        var touch = new View(this) { Clickable = true, ContentDescription = "显示或隐藏播放控件" };
+        var touch = _gestureSurface = new View(this) { Clickable = true, ContentDescription = "显示或隐藏播放控件" };
         touch.Click += (_, _) => SetControls(!_controlsVisible);
         touch.Touch += OnVideoTouch;
-        _playerPane.AddView(touch, new FrameLayout.LayoutParams(-1, -1));
+        // A DOWN in the bottom strip must never start a player gesture, even if the finger moves into the video.
+        _playerPane.AddView(touch, new FrameLayout.LayoutParams(-1, -1) { BottomMargin = Dp(64) });
+        touch.LayoutChange += (_, _) =>
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(29) && !OperatingSystem.IsAndroidVersionAtLeast(30))
+                SetGestureBottom(touch.RootWindowInsets?.SystemGestureInsets?.Bottom ?? 0);
+        };
 
         var header = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         header.SetGravity(GravityFlags.CenterVertical);
@@ -246,7 +265,23 @@ public sealed partial class MainActivity
     private void TickPlayer(bool playing)
     {
         if (_playback!.Player.Length is > 0 and var durationMs) _knownLength = durationMs;
-        _refreshVolumePanel?.Invoke();
+        if (_refreshVolumePanel is { } refresh) refresh();
+        else if (HasWindowFocus)
+        {
+            int volume = PreviewLevel(false);
+            if (volume != _lastVolumePercent && !_vertical && !_horizontal && !_rateBeforeHold.HasValue)
+            {
+                _seekHint.Text = $"音量 {volume}%";
+                _seekHint.Visibility = ViewStates.Visible;
+                _volumeHintUntil = SystemClock.UptimeMillis() + 1200;
+            }
+            else if (_volumeHintUntil > 0 && SystemClock.UptimeMillis() >= _volumeHintUntil)
+            {
+                _volumeHintUntil = 0;
+                _seekHint.Visibility = ViewStates.Gone;
+            }
+            _lastVolumePercent = volume;
+        }
         if (!_controlsVisible || _dragging) return;
         if (playing && SystemClock.UptimeMillis() >= _hideAt)
         {
@@ -327,6 +362,8 @@ public sealed partial class MainActivity
                     SeekTo(SwipeTime(dx, view.Width));
                     SetControls(true);
                 }
+                else if (_vertical && !_adjustBrightness)
+                    AdjustMediaVolume(Android.Media.Adjust.Same, Android.Media.VolumeNotificationFlags.ShowUi);
                 else if (!_rateBeforeHold.HasValue && !_horizontal && !_vertical) view.PerformClick();
                 CancelScrub();
                 break;
@@ -352,6 +389,7 @@ public sealed partial class MainActivity
             _playback?.Player.SetRate(previous);
             _rateBeforeHold = null;
         }
+        _volumeHintUntil = 0;
         _horizontal = _vertical = _dragging = false;
         _seekHint.Visibility = ViewStates.Gone;
     }
@@ -386,14 +424,33 @@ public sealed partial class MainActivity
             int maximum = _audio.GetStreamMaxVolume(MediaStream);
             int minimum = OperatingSystem.IsAndroidVersionAtLeast(28) ? _audio.GetStreamMinVolume(MediaStream) : 0;
             int step = Math.Clamp((int)Math.Round(maximum * level / 100d), minimum, maximum);
+            // The hardware-key increment can be larger than one (for example, on a 150-step stream).
             if (step != _audio.GetStreamVolume(MediaStream))
             {
                 try { _audio.SetStreamVolume(MediaStream, step, 0); }
-                catch (Java.Lang.SecurityException) { /* System audio policy can restrict the active output. */ }
+                catch (Java.Lang.SecurityException) { /* Reflect the permitted level via readback. */ }
             }
         }
         return PreviewLevel(brightness);
     }
+
+    private bool AdjustMediaVolume(Android.Media.Adjust direction, Android.Media.VolumeNotificationFlags flags)
+    {
+        try { _audio.AdjustStreamVolume(MediaStream, direction, flags); return true; }
+        catch (Java.Lang.SecurityException) { return false; }
+    }
+
+    private bool HandlePreviewVolumeKey(KeyEvent? key)
+    {
+        if (!_playerExpanded || key is null || key.KeyCode is not (Keycode.VolumeUp or Keycode.VolumeDown))
+            return false;
+        if (key.Action == KeyEventActions.Up) return true;
+        return key.Action == KeyEventActions.Down && AdjustMediaVolume(
+            key.KeyCode == Keycode.VolumeUp ? Android.Media.Adjust.Raise : Android.Media.Adjust.Lower,
+            Android.Media.VolumeNotificationFlags.ShowUi);
+    }
+
+    public override bool DispatchKeyEvent(KeyEvent? e) => HandlePreviewVolumeKey(e) || base.DispatchKeyEvent(e);
 
     private void ShowPreviewLevels()
     {
@@ -436,6 +493,7 @@ public sealed partial class MainActivity
         if (dialog is not null)
         {
             dialog.VolumeControlStream = MediaStream;
+            dialog.KeyPress += (_, e) => e.Handled = HandlePreviewVolumeKey(e.Event);
             dialog.DismissEvent += (_, _) => _refreshVolumePanel = null;
         }
         if (dialog?.Window is { } dialogWindow) SetWindowBrightness(dialogWindow, Window!.Attributes!.ScreenBrightness);

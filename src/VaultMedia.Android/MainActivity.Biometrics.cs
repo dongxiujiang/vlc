@@ -28,7 +28,7 @@ public sealed partial class MainActivity
     {
         if (ActiveBinding is not null)
         {
-            if (_encryptedFiles.Count > 0) _ = UnlockVisibleFiles();
+            if (_vaultMode && VaultTree is not null) _ = UnlockVisibleFiles();
         }
         else if (!BiometricSettings.GetBoolean("direct-setup-seen", false)) FingerprintOptions(true);
     }
@@ -165,7 +165,8 @@ public sealed partial class MainActivity
 
     private async Task UnlockVisibleFiles()
     {
-        if (_operation is not null || _destroyed) return;
+        if (_operation is not null || _destroyed || !_vaultMode) return;
+        if (VaultTree is null) { DirectoryOptions(); return; }
         if (!string.IsNullOrEmpty(_passwordBox.Text)) { await Unlock(); return; }
         var binding = ActiveBinding;
         if (binding is null) { ShowPasswordEntry(); return; }
