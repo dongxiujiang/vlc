@@ -165,7 +165,7 @@ public sealed partial class MainActivity
         header.SetGravity(GravityFlags.CenterVertical);
         header.Background = Shade(GradientDrawable.Orientation.TopBottom!);
         header.SetPadding(Dp(4), 0, Dp(4), Dp(4));
-        header.AddView(PlayerButton(PlayerSymbol.Chevron, "返回媒体库", ShowLibrary));
+        header.AddView(PlayerButton(PlayerSymbol.Chevron, "返回媒体库", () => _ = Stop()));
         _playingTitle = Label("", 15, Color.White);
         _playingTitle.SetSingleLine(true);
         _playingTitle.Ellipsize = TextUtils.TruncateAt.Middle;

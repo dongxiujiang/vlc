@@ -35,11 +35,11 @@ public sealed partial class MainActivity : Activity
     private CancellationTokenSource _previewCts = new(); private CancellationTokenSource? _operation;
     private char[] _password = []; private bool _destroyed, _dragging; private PlaybackPreferences _preferences = new();
     private bool _wasPlaying;
-    private LinearLayout _appBar = null!, _navigation = null!, _miniPlayer = null!;
+    private LinearLayout _appBar = null!, _navigation = null!;
     private FrameLayout _playerPane = null!, _libraryPane = null!;
     private View _emptyState = null!;
-    private TextView _libraryCount = null!, _playingTitle = null!, _miniTitle = null!;
-    private ImageButton _playToggle = null!, _miniToggle = null!;
+    private TextView _libraryCount = null!, _playingTitle = null!;
+    private ImageButton _playToggle = null!;
     private Button _cancelTask = null!;
     private TextView _emptyTitle = null!, _emptyDetail = null!;
     private Button _emptyPick = null!;
@@ -141,16 +141,6 @@ public sealed partial class MainActivity : Activity
         body.AddView(_libraryPane, new FrameLayout.LayoutParams(-1, -1));
         root.AddView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        _miniPlayer = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _miniPlayer.SetGravity(GravityFlags.CenterVertical); _miniPlayer.SetPadding(Dp(18), 0, Dp(8), 0); _miniPlayer.SetBackgroundColor(Color.Rgb(255, 246, 236));
-        _miniTitle = Label(_currentSource?.DisplayName ?? "", 13); _miniTitle.SetSingleLine(true); _miniTitle.Ellipsize = TextUtils.TruncateAt.End; _miniPlayer.AddView(_miniTitle, new LinearLayout.LayoutParams(0, Dp(56), 1));
-        _miniToggle = IconButton(PlayerSymbol.Play, "继续播放", TogglePlayback);
-        _miniPlayer.AddView(_miniToggle);
-        var stopButton = Button("停止", () => _ = Stop());
-        stopButton.ContentDescription = "停止播放";
-        stopButton.SetPadding(0, 0, 0, 0);
-        _miniPlayer.AddView(stopButton, new LinearLayout.LayoutParams(Dp(56), Dp(48)));
-        _miniPlayer.Click += (_, _) => ShowPlayer();
-        root.AddView(_miniPlayer);
         _progress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Visibility = ViewStates.Gone }; _progress.ProgressTintList = ColorStateList.ValueOf(Accent); root.AddView(_progress, new LinearLayout.LayoutParams(-1, Dp(3)));
         _status = Label("点按媒体播放，或点「多选加密」选择文件。", 11, Muted); _status.SetPadding(Dp(18), Dp(5), Dp(18), Dp(5)); _status.SetMaxLines(2);
         var statusRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; statusRow.SetGravity(GravityFlags.CenterVertical);
@@ -190,7 +180,7 @@ public sealed partial class MainActivity : Activity
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
     }
-    private void ShowLibrary() { SavePosition(); _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
+    private void ShowLibrary() { _playerExpanded = false; RequestedOrientation = ScreenOrientation.Unspecified; CancelScrub(); UpdatePresentation(); _adapter.NotifyDataSetChanged(); }
     private void ShowPlayer()
     {
         if (_currentSource is null) return;
@@ -215,8 +205,8 @@ public sealed partial class MainActivity : Activity
                 .SetNegativeButton("继续处理", (_, _) => { })!
                 .SetPositiveButton("取消剩余文件", (_, _) => { if (_operation == batch) _operation?.Cancel(); })!.Show();
         }
+        else if (_playerExpanded) _ = Stop();
         else if (_selecting) EndSelection();
-        else if (_playerExpanded) ShowLibrary();
         else if (OperatingSystem.IsAndroidVersionAtLeast(33)) FinishAfterTransition();
         else base.OnBackPressed();
     }
@@ -235,7 +225,7 @@ public sealed partial class MainActivity : Activity
     }
     private void UpdatePresentation()
     {
-        // Keep VLC's native surface attached while the library covers a playing video.
+        // Keep the native surface attached across transitions between the player and library.
         _playerPane.ImportantForAccessibility = _playerExpanded ? ImportantForAccessibility.Auto : ImportantForAccessibility.NoHideDescendants;
         _libraryPane.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
@@ -253,7 +243,6 @@ public sealed partial class MainActivity : Activity
         else if (!_selecting && _encryptedFiles.Count > _adapter.Items.Count(s => s.IsEncrypted)) _passwordRow.Visibility = ViewStates.Visible;
         _statusRow.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         UpdateTrackButtons();
-        _miniPlayer.Visibility = !_playerExpanded && _currentSource is not null ? ViewStates.Visible : ViewStates.Gone;
         _appBar.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         _navigation.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
     }
@@ -488,7 +477,7 @@ public sealed partial class MainActivity : Activity
             _seek.Progress = 0;
             _videoGeometryKnown = false;
             _currentSource = source;
-            _playingTitle.Text = _miniTitle.Text = source.DisplayName;
+            _playingTitle.Text = source.DisplayName;
             ShowPlayer();
             // The encrypted preview decoder stops asynchronously and shares the VLC engine.
             // Release it before the foreground player opens the selected media.
@@ -544,8 +533,6 @@ public sealed partial class MainActivity : Activity
             if (_wasPlaying != playing)
             {
                 _playToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Color.White, Dp(22)));
-                _miniToggle.SetImageDrawable(new PlayerIcon(playing ? PlayerSymbol.Pause : PlayerSymbol.Play, Ink, Dp(22)));
-                _miniToggle.ContentDescription = playing ? "暂停播放" : "继续播放";
             }
             if (_wasPlaying && !playing) _adapter.NotifyDataSetChanged();
             _wasPlaying = playing;

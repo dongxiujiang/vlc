@@ -185,12 +185,16 @@ internal sealed class DocumentAccess(ContentResolver resolver)
     {
         // Sliced assets must use the provider stream so their offsets are respected.
         using var asset = resolver.OpenAssetFileDescriptor(uri, "r") ?? throw new IOException("无法读取所选文件。");
-        if (asset.StartOffset != 0 || (asset.DeclaredLength >= 0 && asset.DeclaredLength != asset.ParcelFileDescriptor?.StatSize))
-            return !encrypted ? resolver.OpenInputStream(uri) ?? throw new IOException("无法打开媒体流。")
-                : throw new IOException("请将密文复制到本机文件夹后重新选择。");
-        var file = OpenFileStream(asset.FileDescriptor!, FileAccess.Read);
-        if (file.CanSeek || !encrypted) return file;
-        file.Dispose(); throw new IOException("此来源不能随机读取，请将密文复制到本机文件夹后重新选择。");
+        try
+        {
+            if (asset.StartOffset != 0 || (asset.DeclaredLength >= 0 && asset.DeclaredLength != asset.ParcelFileDescriptor?.StatSize))
+                return !encrypted ? resolver.OpenInputStream(uri) ?? throw new IOException("无法打开媒体流。")
+                    : throw new IOException("请将密文复制到本机文件夹后重新选择。");
+            var file = OpenFileStream(asset.FileDescriptor!, FileAccess.Read);
+            if (file.CanSeek || !encrypted) return file;
+            file.Dispose(); throw new IOException("此来源不能随机读取，请将密文复制到本机文件夹后重新选择。");
+        }
+        finally { asset.Close(); }
     }
     private static FileStream OpenFileStream(Java.IO.FileDescriptor fd, FileAccess access)
     {
