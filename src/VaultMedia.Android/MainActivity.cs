@@ -57,6 +57,8 @@ public sealed partial class MainActivity : Activity
     protected override async void OnCreate(Bundle? saved)
     {
         base.OnCreate(saved);
+        Window!.AddFlags(WindowManagerFlags.Secure);
+        if (OperatingSystem.IsAndroidVersionAtLeast(33)) SetRecentsScreenshotEnabled(false);
         _audio = (Android.Media.AudioManager)GetSystemService(AudioService)!;
         VolumeControlStream = MediaStream;
         VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
@@ -205,7 +207,7 @@ public sealed partial class MainActivity : Activity
             var batch = _operation;
             new AlertDialog.Builder(this)!.SetMessage("批量加密正在进行，要取消剩余文件吗？已完成的密文会保留。")!
                 .SetNegativeButton("继续处理", (_, _) => { })!
-                .SetPositiveButton("取消剩余文件", (_, _) => { if (_operation == batch) _operation?.Cancel(); })!.Show();
+                .SetPositiveButton("取消剩余文件", (_, _) => { if (_operation == batch) _operation?.Cancel(); })!.ShowSecure();
         }
         else if (_playerExpanded) _ = Stop();
         else if (_selecting) EndSelection();

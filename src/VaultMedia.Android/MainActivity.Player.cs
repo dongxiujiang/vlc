@@ -172,6 +172,7 @@ public sealed partial class MainActivity
         _videoViewport = new FrameLayout(this);
         _playerPane.AddView(_videoViewport, new FrameLayout.LayoutParams(-1, -1));
         _video = new VideoView(this);
+        _video.SetSecure(true);
         _videoViewport.AddView(_video, new FrameLayout.LayoutParams(-1, -1, GravityFlags.Center));
         _videoViewport.LayoutChange += (_, _) => FitVideo();
         var touch = _gestureSurface = new View(this) { Clickable = true, ContentDescription = "显示或隐藏播放控件" };
@@ -489,7 +490,7 @@ public sealed partial class MainActivity
         panel.AddView(Label("画面右侧上下滑可调手机媒体音量，左侧上下滑可调亮度。", 13));
         dialog = new AlertDialog.Builder(this)!.SetTitle("音量与亮度")!.SetView(panel)!
             .SetNeutralButton("跟随系统亮度", (_, _) => SetWindowBrightness(Window!, -1f))!
-            .SetPositiveButton("完成", (_, _) => { })!.Show();
+            .SetPositiveButton("完成", (_, _) => { })!.ShowSecure();
         if (dialog is not null)
         {
             dialog.VolumeControlStream = MediaStream;
@@ -512,7 +513,7 @@ public sealed partial class MainActivity
                     {
                         float rate = PlaybackPreferences.Rates[choice.Which];
                         if (_playback?.SetRate(rate) == true) { _preferences = _preferences with { Rate = rate }; _preferences.Save(SettingsPath); }
-                    })!.Show();
+                    })!.ShowSecure();
                     break;
                 case 1:
                     new AlertDialog.Builder(this)!.SetTitle("跳转间隔")!.SetItems(PlaybackPreferences.SeekSteps.Select(x => $"{x} 秒").ToArray(), (_, choice) =>
@@ -520,13 +521,13 @@ public sealed partial class MainActivity
                         _preferences = _preferences with { SeekSeconds = PlaybackPreferences.SeekSteps[choice.Which] };
                         if (_playback is not null) _playback.Preferences = _preferences;
                         _preferences.Save(SettingsPath);
-                    })!.Show();
+                    })!.ShowSecure();
                     break;
                 case 2: SeekTo(_preferences.SeekTarget(AtEnd ? MediaLength : _playback!.Player.Time, MediaLength, -1)); break;
                 case 3: _playback?.Skip(1); break;
                 case 4: _ = Stop(); break;
                 case 5: ShowPreviewLevels(); break;
             }
-        })!.Show();
+        })!.ShowSecure();
     }
 }

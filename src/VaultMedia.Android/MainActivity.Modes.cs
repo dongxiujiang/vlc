@@ -54,7 +54,7 @@ public sealed partial class MainActivity
                 else if (e.Which == 2) await ChangeMode(true, null, force: true);
                 else if (VaultTree is null) Pick(PickVaultTree);
                 else Pick(PickProof);
-            })!.SetNegativeButton("取消", (_, _) => { })!.Show();
+            })!.SetNegativeButton("取消", (_, _) => { })!.ShowSecure();
     }
 
     private async Task ChangeMode(bool vault, string? temporary = null, bool force = false, bool prompt = true)
@@ -162,7 +162,7 @@ public sealed partial class MainActivity
         if (proof is null && !_destroyed)
             new AlertDialog.Builder(this)!.SetTitle("验证文件密码")!
                 .SetMessage("如为已有密文或另一组密码，选择本目录中一份对应的 .dx 进行验证。")!
-                .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择验证文件", (_, _) => Pick(PickProof))!.Show();
+                .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择验证文件", (_, _) => Pick(PickProof))!.ShowSecure();
         return false;
     }
 }

@@ -36,7 +36,7 @@ public sealed partial class MainActivity
         new AlertDialog.Builder(this)!.SetTitle("批量随机命名")!
             .SetMessage($"为当前文件夹及子目录中的全部 {files.Length} 个加密文件更改磁盘名称，包括其他密码的文件。原名加密保存在本机，清除应用数据、卸载或换机后只能看到随机名。")!
             .SetNegativeButton("取消", (_, _) => { })!
-            .SetPositiveButton("随机命名", async (_, _) => await RandomizeNames(files))!.Show();
+            .SetPositiveButton("随机命名", async (_, _) => await RandomizeNames(files))!.ShowSecure();
     }
 
     private async Task RandomizeNames(MediaSource[] files)

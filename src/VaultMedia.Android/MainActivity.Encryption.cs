@@ -88,7 +88,7 @@ public sealed partial class MainActivity
                 {
                     if (e.Which == 0) { _passwordOutput = usePassword; ChooseOutput(files, deleteOriginal, workers); }
                     else { SaveOutput(null); AskEncryptionPassword(files, null, usePassword, deleteOriginal, workers); }
-                })!.SetNegativeButton("取消", (_, _) => { })!.Show();
+                })!.SetNegativeButton("取消", (_, _) => { })!.ShowSecure();
             return;
         }
         if (output is null && _preferences.EncryptionOutputFolder is { } saved && Uri.Parse(saved) is { } tree)
@@ -140,7 +140,7 @@ public sealed partial class MainActivity
                     if (_destroyed) { if (secret is not null) Array.Clear(secret); return; }
                     if (secret is null) { AskEncryptionPassword(files, output, true, remove.Checked, workers); return; }
                     await EncryptConfirmed(files, output, secret, remove.Checked, workers);
-                })!.Create()!;
+                })!.CreateSecure();
             manual.Click += (_, _) => { biometricDialog.Dismiss(); AskEncryptionPassword(files, output, true, remove.Checked, workers); };
             biometricDialog.Show();
             return;
@@ -159,7 +159,7 @@ public sealed partial class MainActivity
                 var secret = (password.Text ?? "").ToCharArray();
                 password.Text = "";
                 await EncryptConfirmed(files, output, secret, remove.Checked, workers);
-            })!.Create()!;
+            })!.CreateSecure();
         dialog.Show();
         var confirm = dialog.GetButton((int)DialogButtonType.Positive)!;
         confirm.Enabled = (password.Text?.Length ?? 0) >= 8;

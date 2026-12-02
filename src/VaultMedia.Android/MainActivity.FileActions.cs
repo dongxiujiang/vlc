@@ -18,7 +18,7 @@ public sealed partial class MainActivity
         new AlertDialog.Builder(this)!.SetTitle("加密输出目录")!.SetMessage($"当前保存到：{location}")!
             .SetNegativeButton("取消", (_, _) => { })!
             .SetNeutralButton("使用源目录", (_, _) => SaveOutput(null))!
-            .SetPositiveButton("选择目录", (_, _) => Pick(PickDefaultOutput))!.Show();
+            .SetPositiveButton("选择目录", (_, _) => Pick(PickDefaultOutput))!.ShowSecure();
     }
 
     private void SaveOutput(string? uri)
@@ -49,7 +49,7 @@ public sealed partial class MainActivity
                 if (e.Which == 0) _ = Play(file);
                 else if (e.Which == 1) BeginExport(file);
                 else ConfirmDelete(file);
-            })!.SetNegativeButton("取消", (_, _) => { })!.Show();
+            })!.SetNegativeButton("取消", (_, _) => { })!.ShowSecure();
     }
 
     private void ConfirmDelete(MediaSource file)
@@ -60,7 +60,7 @@ public sealed partial class MainActivity
         new AlertDialog.Builder(this)!.SetTitle("删除文件？")!
             .SetMessage($"将从存储中删除以下文件：\n{names}")!
             .SetNegativeButton("取消", (_, _) => _adapter.CloseDelete())!
-            .SetPositiveButton("删除", async (_, _) => await DeleteFile(file))!.Show();
+            .SetPositiveButton("删除", async (_, _) => await DeleteFile(file))!.ShowSecure();
     }
 
     private async Task DeleteFile(MediaSource file)

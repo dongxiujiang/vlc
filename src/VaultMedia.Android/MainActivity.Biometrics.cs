@@ -62,7 +62,7 @@ public sealed partial class MainActivity
         }
         var dialog = new AlertDialog.Builder(this)!.SetTitle(firstRun ? "首次使用 · 指纹绑定" : "指纹与文件密码")!
             .SetView(panel)!.SetNegativeButton(firstRun ? "暂用密码" : "关闭", (_, _) => { })!
-            .SetPositiveButton("使用文件密码", (_, _) => ShowPasswordEntry())!.Create()!;
+            .SetPositiveButton("使用文件密码", (_, _) => ShowPasswordEntry())!.CreateSecure();
         dialog.DismissEvent += (_, _) => BiometricSettings.Edit()!.PutBoolean("direct-setup-seen", true)!.Apply();
         if (recovery is not null && binding is not null)
             recovery.Click += async (_, _) => { dialog.Dismiss(); await ShowRecoveryPassword(binding); };
@@ -81,7 +81,7 @@ public sealed partial class MainActivity
                         try { await ClearUnlock(); if (!_destroyed) ShowPasswordEntry(); }
                         catch (Exception error) { if (!_destroyed) Error(error); }
                         finally { _operation = null; }
-                    })!.Show();
+                    })!.ShowSecure();
         };
         dialog.Show();
     }
@@ -125,8 +125,7 @@ public sealed partial class MainActivity
             var label = Label(new string(secret), 16);
             label.SetPadding(Dp(24), Dp(16), Dp(24), Dp(16));
             var dialog = new AlertDialog.Builder(this)!.SetTitle("指纹加密文件的恢复密码")!.SetView(label)!
-                .SetPositiveButton("完成", (_, _) => { })!.Create()!;
-            dialog.Window?.AddFlags(WindowManagerFlags.Secure);
+                .SetPositiveButton("完成", (_, _) => { })!.CreateSecure();
             dialog.DismissEvent += (_, _) => label.Text = "";
             dialog.Show();
         }
@@ -160,7 +159,7 @@ public sealed partial class MainActivity
                     await EnableFingerprint();
                 }
                 catch (Exception error) { if (!_destroyed) Error(error); }
-            })!.Show();
+            })!.ShowSecure();
     }
 
     private async Task UnlockVisibleFiles()

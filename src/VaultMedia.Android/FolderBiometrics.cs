@@ -118,7 +118,7 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
             var manager = activity.GetSystemService(Context.FingerprintService) as FingerprintManager;
             if (manager?.HasEnrolledFingerprints != true) throw new IOException("请先在系统设置中录入指纹。");
             using var dialog = new AlertDialog.Builder(activity)!.SetTitle("验证指纹")!.SetMessage("请触摸手机的指纹传感器。")!
-                .SetNegativeButton("取消", (_, _) => { signal.Cancel(); done.TrySetCanceled(); })!.Create()!;
+                .SetNegativeButton("取消", (_, _) => { signal.Cancel(); done.TrySetCanceled(); })!.CreateSecure();
             dialog.SetCancelable(false); dialog.Show();
             using var crypto = new FingerprintManager.CryptoObject(cipher);
             var callback = new LegacyResult(done);

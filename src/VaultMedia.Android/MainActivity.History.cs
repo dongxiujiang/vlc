@@ -126,9 +126,9 @@ public sealed partial class MainActivity
                 {
                     _historyKey = null; _history.Clear(); _positions.Edit()!.Clear()!.Apply(); PersistHistory();
                     foreach (var grant in entries.Select(h => h.Grant).Distinct()) ReleaseUnusedFolder(grant);
-                })!.Show());
+                })!.ShowSecure());
         }
-        dialog.Show();
+        dialog.ShowSecure();
     }
 
     private async Task OpenHistory(HistoryFile entry)
@@ -158,7 +158,7 @@ public sealed partial class MainActivity
                     var typed = (password.Text ?? "").ToCharArray(); password.Text = "";
                     await Unlock(typed);
                     if (!_destroyed && _adapter.Items.Any(f => f.Id == entry.Id)) await Play(source);
-                })!.Show();
+                })!.ShowSecure();
         }
         catch (Exception) { if (!_destroyed) _status.Text = "无法打开历史文件，请检查文件是否还在，或重新选择读取目录授权。"; }
     }
