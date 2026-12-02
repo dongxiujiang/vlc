@@ -51,7 +51,7 @@ public sealed partial class MainActivity
         panel.AddView(toggle);
         var ready = DeviceBinding.HasEnrolledFingerprint;
         panel.AddView(Label(binding is not null ? "已绑定。加密和解锁优先验证指纹，也可使用文件密码。"
-            : ready ? "打开开关后按一次系统指纹即可绑定，无需设置密码。换手机前可在这里查看恢复密码。"
+            : ready ? "打开开关并按指纹即可建立本次绑定。请保存恢复密码，卸载或换手机后需要用它打开本次指纹加密的文件。"
             : "当前没有可用的系统指纹。可直接使用文件密码，录入系统指纹后再开启。", 14, Muted));
         toggle.Enabled = ready || binding is not null;
         Android.Widget.Button? recovery = null;
@@ -107,7 +107,7 @@ public sealed partial class MainActivity
                 await DeviceBinding.Bind(secret, op.Token);
             }
             BiometricSettings.Edit()!.PutBoolean("enabled", true)!.Apply();
-            if (!_destroyed) _status.Text = "指纹已绑定，可以用指纹加密和解锁。";
+            if (!_destroyed) _status.Text = "指纹已绑定。请点右上角锁图标查看并保存恢复密码，以便卸载或换机后使用。";
         }
         catch (KeyPermanentlyInvalidatedException) { if (!_destroyed && StoredBinding is { } old) OfferReset(old); }
         catch (Exception) { if (!_destroyed) _status.Text = "指纹绑定未完成，可继续使用文件密码。"; }

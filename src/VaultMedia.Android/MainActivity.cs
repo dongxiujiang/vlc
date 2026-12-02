@@ -59,24 +59,62 @@ public sealed partial class MainActivity : Activity
         base.OnCreate(saved);
         Window!.AddFlags(WindowManagerFlags.Secure);
         if (OperatingSystem.IsAndroidVersionAtLeast(33)) SetRecentsScreenshotEnabled(false);
-        _audio = (Android.Media.AudioManager)GetSystemService(AudioService)!;
-        VolumeControlStream = MediaStream;
-        VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
-        _preferences = PlaybackPreferences.Load(SettingsPath); _vaultMode = _preferences.BrowseCiphertext ?? true; _documents = new(ContentResolver!);
-        _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
-        LoadHistory();
-        _adapter = new(this, RequestPreview, file => { if (_selecting) ToggleSelected(file); else BeginExport(file); }, ConfirmDelete); _adapter.Changed += RefreshLibrary; BuildLayout();
+        string stage = "S1";
         try
         {
-            LibVLCSharp.Shared.Core.Initialize(); _vlc = new("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--avcodec-hw=any");
-            _playback = new(_vlc) { Preferences = _preferences };
-
+            _audio = (Android.Media.AudioManager)GetSystemService(AudioService)!;
+            VolumeControlStream = MediaStream;
+            VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
+            _preferences = PlaybackPreferences.Load(SettingsPath);
+            _preferences = _preferences with
+            {
+                LastFolder = RestoreTree(_preferences.LastFolder),
+                EncryptionOutputFolder = RestoreTree(_preferences.EncryptionOutputFolder)
+            };
+            _vaultMode = _preferences.BrowseCiphertext ?? true;
+            _documents = new(ContentResolver!);
+            _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
+            LoadHistory();
+            stage = "S2";
+            _adapter = new(this, RequestPreview, file => { if (_selecting) ToggleSelected(file); else BeginExport(file); }, ConfirmDelete);
+            BuildLayout();
+            _adapter.Changed += RefreshLibrary;
+            _layoutReady = true;
             _handler.PostDelayed(Tick, 250);
-            if (!_vaultMode && _preferences.LastFolder is { } savedFolder && Uri.Parse(savedFolder) is { } tree)
-                await ScanFolder(tree, remember: false);
-            if (!_destroyed) StartFingerprintFlow();
+            stage = "S3";
+            if (!_vaultMode && _preferences.LastFolder is { } savedFolder)
+                await ScanFolder(Uri.Parse(savedFolder)!, remember: false);
+            stage = "S4";
+            if (!_destroyed && !_away) StartFingerprintFlow();
         }
-        catch (Exception error) { Error(error); }
+        catch (Exception error)
+        {
+            if (_destroyed) return;
+            string code = $"{stage} · {error.GetType().Name}";
+            if (_layoutReady) _status.Text = $"启动恢复未完成（{code}），可手动选择目录或解锁。";
+            else
+            {
+                var notice = new TextView(this) { Text = $"VaultMedia 启动未完成\n错误码：{code}", TextSize = 18, Gravity = GravityFlags.Center };
+                SetContentView(notice);
+            }
+        }
+    }
+
+    private bool _layoutReady;
+
+    private static string? RestoreTree(string? saved)
+    {
+        if (saved is null || Uri.Parse(saved) is not { Scheme: "content", Authority.Length: > 0 } uri ||
+            !Android.Provider.DocumentsContract.IsTreeUri(uri) ||
+            string.IsNullOrWhiteSpace(Android.Provider.DocumentsContract.GetTreeDocumentId(uri))) return null;
+        return saved;
+    }
+
+    private LibVLC MediaEngine()
+    {
+        if (_vlc is not null) return _vlc;
+        LibVLCSharp.Shared.Core.Initialize();
+        return _vlc = new("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--avcodec-hw=any");
     }
 
     private static readonly Color Accent = Color.Rgb(239, 121, 0), Ink = Color.Rgb(42, 44, 48), AccentText = Color.Rgb(145, 64, 26), Muted = Color.Rgb(98, 104, 111);
@@ -425,7 +463,7 @@ public sealed partial class MainActivity : Activity
 
     private async Task Unlock(char[]? devicePassword = null)
     {
-        if (_away || _lockingVault || _vlc is null || _operation is not null || !_vaultMode || VaultTree is not { } folder)
+        if (_away || _lockingVault || _operation is not null || !_vaultMode || VaultTree is not { } folder)
         {
             if (devicePassword is not null) Array.Clear(devicePassword);
             return;
@@ -452,7 +490,7 @@ public sealed partial class MainActivity : Activity
             var secret = _password; _cache = await Task.Run(() => new PreviewCache(Path.Combine(DataPath, "previews"), secret));
             op.Token.ThrowIfCancellationRequested();
             if (_destroyed) { _cache.Dispose(); return; }
-            _previews = new(_vlc, _cache); await RevealEncrypted(op.Token);
+            _previews = new(MediaEngine(), _cache); await RevealEncrypted(op.Token);
             bool matched = _adapter.Items.Any(s => s.IsEncrypted);
             _authenticated = matched;
             if (!matched) { await ClearUnlock(); _status.Text = "没有可用此凭据打开的媒体。"; }
@@ -504,7 +542,7 @@ public sealed partial class MainActivity : Activity
     }
     private async Task Play(MediaSource source, long? startTimeMs = null)
     {
-        if (_playback is null || _operation is not null || (source.IsEncrypted && (_away || _lockingVault))) return;
+        if (_destroyed || _operation is not null || (source.IsEncrypted && (_away || _lockingVault))) return;
         if (source.IsEncrypted && !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted))
         {
             if (_password.Length > 0) await UnlockCurrentSelection();
@@ -516,6 +554,8 @@ public sealed partial class MainActivity : Activity
         using var op = new CancellationTokenSource(); _operation = _openingPlayback = op; CancelPreviews();
         try
         {
+            _playback ??= new(MediaEngine()) { Preferences = _preferences };
+            _video.MediaPlayer = _playback.Player;
             source = _adapter.Items.FirstOrDefault(s => s.Id == source.Id) ?? source;
             string key = await Task.Run(() => HistoryKey(source), op.Token);
             op.Token.ThrowIfCancellationRequested();
@@ -606,7 +646,7 @@ public sealed partial class MainActivity : Activity
     protected override void OnStart()
     {
         base.OnStart();
-        if (_playback is null) return;
+        if (!_layoutReady || _playback is null || _currentSource is null) return;
         _video.MediaPlayer = _playback.Player;
         if (_suspendedVideoTrack >= 0)
         {
@@ -618,6 +658,7 @@ public sealed partial class MainActivity : Activity
     public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
+        if (!_layoutReady) return;
         UpdatePrivacyCurtain();
         if (hasFocus) PromptAfterReturn();
         else ProtectOnFocusLoss();
@@ -635,19 +676,28 @@ public sealed partial class MainActivity : Activity
             _suspendedVideoTrack = _playback.Player.VideoTrack;
             _playback.Player.SetVideoTrack(-1);
         }
-        _video.MediaPlayer = null;
+        if (_video is not null) _video.MediaPlayer = null;
         base.OnStop();
     }
 
-    protected override void OnPause() { _resumed = false; LeavePrivateScreen(); SavePosition(); CancelScrub(); if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
+    protected override void OnPause()
+    {
+        _resumed = false;
+        if (_layoutReady)
+        {
+            LeavePrivateScreen(); SavePosition(); CancelScrub();
+            if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true);
+        }
+        base.OnPause();
+    }
     protected override void OnDestroy()
     {
-        SavePosition(); _destroyed = true; CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
+        SavePosition(); _destroyed = true; if (_layoutReady) CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
     }
     private async Task Shutdown()
     {
         while (_operation is not null) await Task.Delay(50);
         await Task.WhenAll(_pending.ToArray());
-        if (_playback is not null) { await _playback.StopAsync(); _video.MediaPlayer = null; await _playback.DisposeAsync(); } _video.Dispose(); _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password); _handler.Dispose();
+        if (_playback is not null) { await _playback.StopAsync(); _video.MediaPlayer = null; await _playback.DisposeAsync(); } _video?.Dispose(); _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password); _handler.Dispose();
     }
 }

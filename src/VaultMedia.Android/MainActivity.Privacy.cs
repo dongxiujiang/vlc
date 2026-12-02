@@ -52,19 +52,25 @@ public sealed partial class MainActivity
     internal void TrackDialog(AlertDialog dialog)
     {
         _dialogs.Add(dialog);
-        var decor = dialog.Window!.DecorView;
-        decor.ViewTreeObserver!.WindowFocusChange += (_, e) =>
+        // Let the dialog install its layout and request window features before accessing DecorView.
+        dialog.ShowEvent += (_, _) =>
         {
-            if (e.HasFocus) return;
-            // A dismissed dialog also loses focus. Wait for a foreground window to take it.
-            decor.Post(() =>
+            if (_destroyed || !dialog.IsShowing) return;
+            var decor = dialog.Window!.DecorView;
+            decor.ViewTreeObserver!.WindowFocusChange += (_, e) =>
             {
-                if (_away || _destroyed || !dialog.IsShowing || HasWindowFocus || _biometricOperation is not null ||
-                    _dialogs.Any(d => d.Window!.DecorView.HasWindowFocus)) return;
-                if (!RevokeVault()) return;
-                _promptOnReturn = true;
-                foreach (var open in _dialogs.ToArray()) open.Dismiss();
-            });
+                if (decor.FindViewById(Android.Resource.Id.Content) is { } content)
+                    content.Visibility = e.HasFocus ? ViewStates.Visible : ViewStates.Invisible;
+                if (e.HasFocus) return;
+                decor.Post(() =>
+                {
+                    if (_away || _destroyed || !_dialogs.Contains(dialog) || !dialog.IsShowing || HasWindowFocus ||
+                        _biometricOperation is not null || _dialogs.Any(d => d.IsShowing && d.Window!.DecorView.HasWindowFocus)) return;
+                    if (!RevokeVault()) return;
+                    _promptOnReturn = true;
+                    foreach (var open in _dialogs.ToArray()) open.Dismiss();
+                });
+            };
         };
         dialog.DismissEvent += (_, _) => _dialogs.Remove(dialog);
     }

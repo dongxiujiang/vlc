@@ -10,12 +10,6 @@ internal static class SecureDialog
     {
         var dialog = builder.Create()!;
         dialog.Window!.AddFlags(WindowManagerFlags.Secure);
-        var decor = dialog.Window.DecorView;
-        decor.ViewTreeObserver!.WindowFocusChange += (_, e) =>
-        {
-            if (decor.FindViewById(Android.Resource.Id.Content) is { } content)
-                content.Visibility = e.HasFocus ? ViewStates.Visible : ViewStates.Invisible;
-        };
         var context = builder.Context;
         while (context is Android.Content.ContextWrapper wrapper && context is not MainActivity) context = wrapper.BaseContext;
         if (context is MainActivity owner) owner.TrackDialog(dialog);

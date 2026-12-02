@@ -107,7 +107,12 @@ public sealed partial class MainActivity
         }
         if (!vault && _preferences.LastFolder is { } source) await ScanFolder(Uri.Parse(source)!, false);
         else if (!vault && prompt) Pick(PickTree);
-        else if (vault && prompt && VaultTree is not null && ActiveBinding is not null) await UnlockVisibleFiles();
+        else if (vault && prompt && VaultTree is not null && ActiveBinding is not null)
+        {
+            // The folder picker can return before the activity regains focus.
+            _promptOnReturn = true;
+            PromptAfterReturn();
+        }
     }
 
     private bool NeedsSourceFolder => !_selecting && _preferences.LastFolder is null && _adapter.Items.Count == 0;
@@ -190,7 +195,7 @@ public sealed partial class MainActivity
         _status.Text = "未解锁。请核对文件密码，首次读取旧目录可验证其中一份 .dx。";
         if (proof is null && !_destroyed)
             new AlertDialog.Builder(this)!.SetTitle("验证文件密码")!
-                .SetMessage("如为已有密文或另一组密码，选择本目录中一份对应的 .dx 进行验证。")!
+                .SetMessage("请选择本目录中一份 .dx 验证。旧文件需要当时的文件密码、恢复密码或仍有效的原指纹绑定。")!
                 .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择验证文件", (_, _) => Pick(PickProof))!.ShowSecure();
         return false;
     }
