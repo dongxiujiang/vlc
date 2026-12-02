@@ -23,6 +23,17 @@ public sealed partial class MainActivity
     private EditText _search = null!;
     private string? VaultTree => _temporaryVault ?? _preferences.EncryptionOutputFolder ?? _preferences.LastFolder;
 
+    private void UpdateBottomActions(int visibleOriginals)
+    {
+        var browsing = _selecting ? ViewStates.Gone : ViewStates.Visible;
+        var selecting = _selecting ? ViewStates.Visible : ViewStates.Gone;
+        _sourceTab.Visibility = _vaultTab.Visibility = _historyTab.Visibility = browsing;
+        _cancelSelection.Visibility = _allFiles.Visibility = selecting;
+        _allFiles.Enabled = visibleOriginals > 0;
+        _mainAction.Enabled = !_encryptingBatch && (!_selecting || _selected.Count > 0);
+        _mainAction.Alpha = _mainAction.Enabled ? 1f : 0.45f;
+    }
+
     private void UpdateModeUi()
     {
         _recentButton.Visibility = !_playerExpanded && !_vaultMode && _recentVault is not null ? ViewStates.Visible : ViewStates.Gone;
@@ -34,7 +45,7 @@ public sealed partial class MainActivity
         string path = folder is null ? "未选择" : _vaultMode && !_authenticated ? "已锁定" : DocumentsContract.GetTreeDocumentId(Uri.Parse(folder)) ?? folder;
         _folderLabel.Text = (_vaultMode ? "密文目录 · " : "读取目录 · ") + path;
         _folderLabel.ContentDescription = _folderLabel.Text;
-        _mainAction.Text = _vaultMode ? (folder is null ? "选择目录" : _authenticated ? "重新锁定" : "解锁") : _selecting ? $"加密所选 ({_selected.Count})" : NeedsSourceFolder ? "选择目录" : "多选加密";
+        _mainAction.Text = _vaultMode ? (folder is null ? "选择目录" : _authenticated ? "重新锁定" : "解锁") : _selecting ? $"加密 ({_selected.Count})" : NeedsSourceFolder ? "选择目录" : "多选加密";
         if (_search.Parent is View searchRow) searchRow.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _list.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _libraryCount.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;

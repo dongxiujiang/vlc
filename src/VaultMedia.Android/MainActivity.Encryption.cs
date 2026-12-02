@@ -39,7 +39,7 @@ public sealed partial class MainActivity
         var originals = files.Where(file => !file.IsEncrypted).ToArray();
         foreach (var file in originals) _selected.Add(file.Id);
         Add(originals);
-        _status.Text = "勾选普通文件或点「全选」，然后点下方的「确认」。";
+        _status.Text = "勾选文件或点「全选」，再点右下角「加密」确认选项。";
     }
 
     private void ToggleSelected(MediaSource file)
@@ -211,7 +211,7 @@ public sealed partial class MainActivity
         }
         using var op = new CancellationTokenSource(); _operation = op;
         _encryptingBatch = true;
-        CancelPreviews(); _import.Enabled = false; _progress.Visibility = Android.Views.ViewStates.Visible;
+        CancelPreviews(); RefreshLibrary(); _progress.Visibility = Android.Views.ViewStates.Visible;
         Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
         int done = 0, attempted = 0, failed = 0, deleted = 0;
         string? firstError = null;
@@ -311,7 +311,7 @@ public sealed partial class MainActivity
                     _recentButton.Visibility = ViewStates.Visible;
                 }
                 _progress.Visibility = Android.Views.ViewStates.Gone;
-                _import.Enabled = true;
+                RefreshLibrary();
             }
             _operation = null;
         }

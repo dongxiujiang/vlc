@@ -25,7 +25,7 @@ public sealed partial class MainActivity : Activity
     private const int PickOriginal = 100, PickTree = 101, PickMedia = 102, ExportCiphertext = 103;
     private LibVLC? _vlc; private PlaybackController? _playback; private PreviewCache? _cache; private PreviewService? _previews;
     private DocumentAccess _documents = null!; private VideoView _video = null!; private MediaAdapter _adapter = null!; private ListView _list = null!;
-    private TextView _status = null!, _elapsed = null!, _duration = null!; private EditText _passwordBox = null!; private Button _import = null!;
+    private TextView _status = null!, _elapsed = null!, _duration = null!; private EditText _passwordBox = null!;
     private SeekBar _seek = null!; private ProgressBar _progress = null!;
     private LinearLayout _passwordRow = null!;
     private MediaSource? _exportSource;
@@ -40,7 +40,7 @@ public sealed partial class MainActivity : Activity
     private View _emptyState = null!;
     private TextView _libraryCount = null!, _playingTitle = null!;
     private ImageButton _playToggle = null!;
-    private Button _cancelTask = null!;
+    private Button _cancelTask = null!, _cancelSelection = null!, _historyTab = null!;
     private TextView _emptyTitle = null!, _emptyDetail = null!;
     private Button _emptyPick = null!;
     private MediaSource? _currentSource;
@@ -100,7 +100,6 @@ public sealed partial class MainActivity : Activity
         var titles = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; titles.SetPadding(Dp(12), 0, 0, 0);
         var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label("VaultMedia", 11, Muted));
         _appBar.AddView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-        _appBar.AddView(Button("播放历史", ShowHistory));
         _openFile = Button("打开文件", () => Pick(PickMedia)); _appBar.AddView(_openFile);
         _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
         root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(60)));
@@ -127,8 +126,6 @@ public sealed partial class MainActivity : Activity
         var sectionLabel = _folderLabel = Label("", 13, AccentText);
         sectionLabel.SetSingleLine(true); sectionLabel.Ellipsize = TextUtils.TruncateAt.Middle; sectionLabel.SetTypeface(null, TypefaceStyle.Bold); section.AddView(sectionLabel, new LinearLayout.LayoutParams(0, Dp(28), 1));
         _folderOptions = Button("更改", DirectoryOptions); section.AddView(_folderOptions);
-        _allFiles = Button("全选", ToggleAll);
-        section.AddView(_allFiles);
         _randomNames = Button("批量随机命名", ConfirmRandomNames);
         section.AddView(_randomNames);
         _libraryCount = Label("0 项", 12, Muted); section.AddView(_libraryCount); library.AddView(section);
@@ -151,16 +148,25 @@ public sealed partial class MainActivity : Activity
         _status = Label(_vaultMode ? "解锁后读取目录。" : "点按预览，长按多选。", 11, Muted); _status.SetPadding(Dp(18), Dp(5), Dp(18), Dp(5)); _status.SetMaxLines(2);
         var statusRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; statusRow.SetGravity(GravityFlags.CenterVertical);
         _statusRow = statusRow;
-        statusRow.AddView(_status, new LinearLayout.LayoutParams(0, -2, 1)); _cancelTask = Button("取消", () => { if (_selecting) EndSelection(); else _operation?.Cancel(); }); _cancelTask.Visibility = ViewStates.Gone;
-        statusRow.AddView(_cancelTask, new LinearLayout.LayoutParams(Dp(72), Dp(48))); root.AddView(statusRow);
+        statusRow.AddView(_status, new LinearLayout.LayoutParams(0, -2, 1)); _cancelTask = Button("取消任务", () => _operation?.Cancel()); _cancelTask.Visibility = ViewStates.Gone;
+        statusRow.AddView(_cancelTask, new LinearLayout.LayoutParams(Dp(90), Dp(48))); root.AddView(statusRow);
         _recentButton = Button("查看刚加密的文件", () => _ = ChangeMode(true, _recentVault)); root.AddView(_recentButton);
         _navigation = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _navigation.SetBackgroundColor(Color.Rgb(250, 250, 250));
         root.AddView(_passwordRow);
         _sourceTab = NavigationButton("加密文件", PlayerSymbol.Folder, () => _ = ChangeMode(false));
         _vaultTab = NavigationButton("查看密文", PlayerSymbol.Lock, () => _ = ChangeMode(true));
-        _mainAction = _import = NavigationButton("解锁", PlayerSymbol.Play, () => _ = LibraryAction());
-        foreach (var button in new[] { _sourceTab, _vaultTab, _mainAction })
-            _navigation.AddView(button, new LinearLayout.LayoutParams(0, Dp(64), 1));
+        _historyTab = NavigationButton("播放历史", PlayerSymbol.List, ShowHistory);
+        _cancelSelection = Button("取消", EndSelection);
+        _allFiles = Button("全选", ToggleAll);
+        _mainAction = Button("解锁", () => _ = LibraryAction(), true);
+        _navigation.SetGravity(GravityFlags.CenterVertical);
+        _navigation.SetPadding(Dp(4), Dp(4), Dp(4), Dp(4));
+        foreach (var button in new[] { _sourceTab, _vaultTab, _historyTab, _cancelSelection, _allFiles, _mainAction })
+        {
+            button.SetPadding(Dp(2), Dp(4), Dp(2), Dp(4));
+            button.SetMinimumHeight(Dp(56));
+            _navigation.AddView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+        }
         root.AddView(_navigation);
         InstallPrivacyCurtain(root); root.RequestApplyInsets(); _adapter.SetQuery(_query); RefreshLibrary(); UpdatePresentation();
     }
@@ -175,7 +181,7 @@ public sealed partial class MainActivity : Activity
     {
         if (_emptyState is null) return; _libraryCount.Text = $"{_adapter.Count} 项";
         var eligible = _selecting ? VisibleOriginals() : [];
-        _allFiles.Visibility = _selecting && eligible.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
+        UpdateBottomActions(eligible.Length);
         _allFiles.Text = eligible.Length > 0 && eligible.All(s => _selected.Contains(s.Id)) ? "取消全选" : "全选";
         _randomNames.Visibility = !_selecting && _scannedTree is not null && _adapter.Items.Any(s => s.IsEncrypted) ? ViewStates.Visible : ViewStates.Gone;
         _emptyState.Visibility = _adapter.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
@@ -565,7 +571,7 @@ public sealed partial class MainActivity : Activity
     private void Tick()
     {
         if (_destroyed) return;
-        _cancelTask.Visibility = _operation is null && !_selecting ? ViewStates.Gone : ViewStates.Visible;
+        _cancelTask.Visibility = _operation is null ? ViewStates.Gone : ViewStates.Visible;
         if (_playback is not null)
         {
             var playing = _playback.Player.IsPlaying;
