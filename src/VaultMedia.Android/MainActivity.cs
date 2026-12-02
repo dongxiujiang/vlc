@@ -32,7 +32,7 @@ public sealed partial class MainActivity : Activity
     private readonly Dictionary<string, MediaSource> _encryptedFiles = [];
     private readonly SemaphoreSlim _previewWorker = new(1);
     private readonly Handler _handler = new(Looper.MainLooper!); private readonly List<Task> _pending = [];
-    private CancellationTokenSource _previewCts = new(); private CancellationTokenSource? _operation;
+    private CancellationTokenSource _previewCts = new();
     private char[] _password = []; private bool _destroyed, _dragging; private PlaybackPreferences _preferences = new();
     private bool _wasPlaying;
     private LinearLayout _appBar = null!, _navigation = null!;
@@ -162,7 +162,7 @@ public sealed partial class MainActivity : Activity
         foreach (var button in new[] { _sourceTab, _vaultTab, _mainAction })
             _navigation.AddView(button, new LinearLayout.LayoutParams(0, Dp(64), 1));
         root.AddView(_navigation);
-        SetContentView(root); root.RequestApplyInsets(); _adapter.SetQuery(_query); RefreshLibrary(); UpdatePresentation();
+        InstallPrivacyCurtain(root); root.RequestApplyInsets(); _adapter.SetQuery(_query); RefreshLibrary(); UpdatePresentation();
     }
     private void BeginExport(MediaSource source)
     {
@@ -415,7 +415,11 @@ public sealed partial class MainActivity : Activity
 
     private async Task Unlock(char[]? devicePassword = null)
     {
-        if (_vlc is null || _operation is not null || !_vaultMode || VaultTree is not { } folder) return;
+        if (_away || _lockingVault || _vlc is null || _operation is not null || !_vaultMode || VaultTree is not { } folder)
+        {
+            if (devicePassword is not null) Array.Clear(devicePassword);
+            return;
+        }
         var typed = devicePassword ?? (_passwordBox.Text ?? "").ToCharArray(); _passwordBox.Text = "";
         if (typed.Length == 0) { _status.Text = "请输入文件密码。"; return; }
 
@@ -424,15 +428,19 @@ public sealed partial class MainActivity : Activity
         {
             await ClearUnlock();
             _encryptedFiles.Clear();
+            op.Token.ThrowIfCancellationRequested();
             if (!await VerifyDirectory(folder, typed, op.Token) || _destroyed) return;
+            op.Token.ThrowIfCancellationRequested();
             _status.Text = "正在读取已验证的目录…";
             var tree = Uri.Parse(folder)!;
             var candidates = await Task.Run(() => _documents.ScanTree(tree, true, op.Token, encrypted: true)
                 .OrderBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray(), op.Token);
+            op.Token.ThrowIfCancellationRequested();
             foreach (var file in candidates) _encryptedFiles[file.Id] = file;
             _scannedTree = tree;
             _password = typed;
             var secret = _password; _cache = await Task.Run(() => new PreviewCache(Path.Combine(DataPath, "previews"), secret));
+            op.Token.ThrowIfCancellationRequested();
             if (_destroyed) { _cache.Dispose(); return; }
             _previews = new(_vlc, _cache); await RevealEncrypted(op.Token);
             bool matched = _adapter.Items.Any(s => s.IsEncrypted);
@@ -456,7 +464,7 @@ public sealed partial class MainActivity : Activity
     }
     private void RequestPreview(MediaAdapter.Holder holder, MediaSource source)
     {
-        if (_destroyed || _playerExpanded) return;
+        if (_destroyed || _playerExpanded || (source.IsEncrypted && (_away || _lockingVault))) return;
         if (source.IsEncrypted && (_previews is null || _password.Length == 0)) return;
         _pending.RemoveAll(t => t.IsCompleted); var task = source.IsEncrypted ? LoadPreview(holder, source) : PlainPreview(holder, source); _pending.Add(task);
     }
@@ -482,7 +490,7 @@ public sealed partial class MainActivity : Activity
     }
     private async Task Play(MediaSource source, long? startTimeMs = null)
     {
-        if (_playback is null || _operation is not null) return;
+        if (_playback is null || _operation is not null || (source.IsEncrypted && (_away || _lockingVault))) return;
         if (source.IsEncrypted && !_adapter.Items.Any(s => s.Id == source.Id && s.IsEncrypted))
         {
             if (_password.Length > 0) await UnlockCurrentSelection();
@@ -496,6 +504,7 @@ public sealed partial class MainActivity : Activity
         {
             source = _adapter.Items.FirstOrDefault(s => s.Id == source.Id) ?? source;
             string key = await Task.Run(() => HistoryKey(source), op.Token);
+            op.Token.ThrowIfCancellationRequested();
             long start = startTimeMs ?? Math.Max(0, PositionFor(key));
             if (_currentSource?.Id != source.Id) _knownLength = 0;
             CancelScrub();
@@ -595,6 +604,9 @@ public sealed partial class MainActivity : Activity
     public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
+        UpdatePrivacyCurtain();
+        if (hasFocus) PromptAfterReturn();
+        else ProtectOnFocusLoss();
         if (!hasFocus && !_destroyed && _startHold is not null) CancelScrub();
         if (!hasFocus || _destroyed || _playback is null) return;
         if (_playerExpanded) UpdatePresentation();
@@ -613,7 +625,7 @@ public sealed partial class MainActivity : Activity
         base.OnStop();
     }
 
-    protected override void OnPause() { SavePosition(); CancelScrub(); if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
+    protected override void OnPause() { _resumed = false; LeavePrivateScreen(); SavePosition(); CancelScrub(); if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true); base.OnPause(); }
     protected override void OnDestroy()
     {
         SavePosition(); _destroyed = true; CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();

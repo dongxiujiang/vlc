@@ -31,10 +31,11 @@ public sealed partial class MainActivity
         _openFile.Visibility = _vaultMode ? ViewStates.Gone : ViewStates.Visible;
         _folderOptions.Text = _vaultMode ? "目录选项" : "更改";
         var folder = _vaultMode ? VaultTree : _preferences.LastFolder;
-        string path = folder is null ? "未选择" : DocumentsContract.GetTreeDocumentId(Uri.Parse(folder)) ?? folder;
+        string path = _vaultMode && !_authenticated ? "已锁定" : folder is null ? "未选择" : DocumentsContract.GetTreeDocumentId(Uri.Parse(folder)) ?? folder;
         _folderLabel.Text = (_vaultMode ? "密文目录 · " : "读取目录 · ") + path;
         _folderLabel.ContentDescription = _folderLabel.Text;
         _mainAction.Text = _vaultMode ? (_authenticated ? "切换密码" : "解锁") : _selecting ? $"加密所选 ({_selected.Count})" : "多选加密";
+        _list.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _libraryCount.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _passwordRow.Visibility = _vaultMode && !_playerExpanded && !_authenticated ? ViewStates.Visible : ViewStates.Gone;
         _emptyTitle.Text = _vaultMode ? (_authenticated ? "没有匹配的媒体" : "密文目录已锁定") : "选择要加密的文件";
@@ -157,6 +158,7 @@ public sealed partial class MainActivity
             RememberProof(folder, password);
             return true;
         }, token);
+        token.ThrowIfCancellationRequested();
         if (accepted) { _proofFile = null; return true; }
         _status.Text = "未解锁。请核对文件密码，首次读取旧目录可验证其中一份 .dx。";
         if (proof is null && !_destroyed)

@@ -133,7 +133,8 @@ public sealed partial class MainActivity
 
     private async Task OpenHistory(HistoryFile entry)
     {
-        if (_operation is not null) return;
+        if (_operation is not null || (entry.Encrypted && (!_authenticated || _away || _lockingVault))) return;
+        int visit = _visit;
         try
         {
             var visible = _adapter.Items.FirstOrDefault(f => f.Id == entry.Id);
@@ -149,7 +150,7 @@ public sealed partial class MainActivity
                 await Unlock(secret);
                 if (_adapter.Items.Any(f => f.Id == entry.Id)) { await Play(source); return; }
             }
-            if (_destroyed) return;
+            if (_destroyed || visit != _visit || _away || _lockingVault) return;
             var password = new EditText(this) { Hint = "输入文件密码", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword };
             password.SetSingleLine(true);
             new AlertDialog.Builder(this)!.SetTitle("解锁历史中的加密媒体")!.SetView(password)!

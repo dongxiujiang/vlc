@@ -28,7 +28,7 @@ public sealed partial class MainActivity
     {
         if (ActiveBinding is not null)
         {
-            if (_vaultMode && VaultTree is not null) _ = UnlockVisibleFiles();
+            if (_vaultMode && VaultTree is not null) { _promptOnReturn = true; PromptAfterReturn(); }
         }
         else if (!BiometricSettings.GetBoolean("direct-setup-seen", false)) FingerprintOptions(true);
     }
@@ -89,7 +89,7 @@ public sealed partial class MainActivity
     private async Task EnableFingerprint()
     {
         if (_operation is not null) return;
-        using var op = new CancellationTokenSource(); _operation = op;
+        using var op = new CancellationTokenSource(); _operation = _biometricOperation = op;
         char[] secret = [];
         try
         {
@@ -111,17 +111,18 @@ public sealed partial class MainActivity
         }
         catch (KeyPermanentlyInvalidatedException) { if (!_destroyed && StoredBinding is { } old) OfferReset(old); }
         catch (Exception) { if (!_destroyed) _status.Text = "指纹绑定未完成，可继续使用文件密码。"; }
-        finally { Array.Clear(secret); _operation = null; }
+        finally { Array.Clear(secret); _biometricOperation = null; _operation = null; }
     }
 
     private async Task ShowRecoveryPassword(FolderBiometrics binding)
     {
         if (_operation is not null) return;
+        int visit = _visit;
         var secret = await ReadFingerprint(binding);
         if (secret is null) return;
         try
         {
-            if (_destroyed) return;
+            if (_destroyed || _away || visit != _visit) return;
             var label = Label(new string(secret), 16);
             label.SetPadding(Dp(24), Dp(16), Dp(24), Dp(16));
             var dialog = new AlertDialog.Builder(this)!.SetTitle("指纹加密文件的恢复密码")!.SetView(label)!
@@ -134,14 +135,19 @@ public sealed partial class MainActivity
 
     private async Task<char[]?> ReadFingerprint(FolderBiometrics binding)
     {
-        using var op = new CancellationTokenSource(); _operation = op;
-        try { return await binding.Read(op.Token); }
+        using var op = new CancellationTokenSource(); _operation = _biometricOperation = op;
+        try
+        {
+            var secret = await binding.Read(op.Token);
+            if (!op.IsCancellationRequested) return secret;
+            Array.Clear(secret);
+        }
         catch (KeyPermanentlyInvalidatedException)
         {
             if (!_destroyed) OfferReset(binding);
         }
         catch (Exception) { if (!_destroyed) _status.Text = "指纹验证未完成，请使用文件密码。"; }
-        finally { _operation = null; }
+        finally { _biometricOperation = null; _operation = null; }
         return null;
     }
 
@@ -164,13 +170,14 @@ public sealed partial class MainActivity
 
     private async Task UnlockVisibleFiles()
     {
-        if (_operation is not null || _destroyed || !_vaultMode) return;
+        if (_away || _lockingVault || _operation is not null || _destroyed || !_vaultMode) return;
         if (VaultTree is null) { DirectoryOptions(); return; }
         if (!string.IsNullOrEmpty(_passwordBox.Text)) { await Unlock(); return; }
         var binding = ActiveBinding;
         if (binding is null) { ShowPasswordEntry(); return; }
+        int visit = _visit;
         var secret = await ReadFingerprint(binding);
-        if (_destroyed) { if (secret is not null) Array.Clear(secret); return; }
+        if (_destroyed || _away || _lockingVault || visit != _visit) { if (secret is not null) Array.Clear(secret); return; }
         if (secret is null) { _passwordRow.Visibility = ViewStates.Visible; _passwordBox.RequestFocus(); return; }
         await Unlock(secret);
     }

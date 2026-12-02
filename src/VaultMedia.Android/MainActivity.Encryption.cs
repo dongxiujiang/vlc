@@ -59,6 +59,7 @@ public sealed partial class MainActivity
     {
         using var op = new CancellationTokenSource(); _operation = op;
         try { await RevealEncrypted(op.Token); }
+        catch (OperationCanceledException) when (op.IsCancellationRequested) { }
         finally { _operation = null; }
     }
 
@@ -79,7 +80,7 @@ public sealed partial class MainActivity
         StartActivityForResult(intent, PickOutput);
     }
 
-    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false, bool deleteOriginal = false, int workers = 0)
+    private void AskEncryptionPassword(MediaSource[] files, Uri? output = null, bool usePassword = false, bool deleteOriginal = true, int workers = 0)
     {
         if (output is null && _preferences.EncryptionOutputFolder is null && !_preferences.ChoseEncryptionDestination)
         {
@@ -136,8 +137,9 @@ public sealed partial class MainActivity
                 .SetNeutralButton("更改目录", (_, _) => { _passwordOutput = false; ChooseOutput(files, remove.Checked, workers); })!
                 .SetPositiveButton("指纹确认加密", async (_, _) =>
                 {
+                    int visit = _visit;
                     var secret = await ReadFingerprint(binding);
-                    if (_destroyed) { if (secret is not null) Array.Clear(secret); return; }
+                    if (_destroyed || _away || visit != _visit) { if (secret is not null) Array.Clear(secret); return; }
                     if (secret is null) { AskEncryptionPassword(files, output, true, remove.Checked, workers); return; }
                     await EncryptConfirmed(files, output, secret, remove.Checked, workers);
                 })!.CreateSecure();
