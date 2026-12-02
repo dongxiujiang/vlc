@@ -49,12 +49,11 @@ public sealed partial class MainActivity
         if (_search.Parent is View searchRow) searchRow.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _list.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _libraryCount.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
-        _passwordRow.Visibility = _vaultMode && !_playerExpanded && !_authenticated ? ViewStates.Visible : ViewStates.Gone;
         bool filtered = _adapter.Items.Count > 0 && _adapter.Count == 0;
         _emptyTitle.Text = filtered ? "没有匹配的文件" : folder is null ? "先选择文件夹" :
             _vaultMode ? (_authenticated ? "没有可预览的文件" : "密文目录已锁定") : "目录中没有可加密的媒体";
         _emptyDetail.Text = filtered ? "可以清除搜索，查看当前列表。" :
-            _vaultMode ? (folder is null ? "选择保存 .dx 密文的目录，验证后即可查看。" : "使用文件密码或已绑定的指纹解锁。") :
+            _vaultMode ? (folder is null ? "选择保存 .dx 密文的目录，验证后即可查看。" : "使用已绑定的指纹解锁。重装后可从右上角锁图标导入密钥。") :
             "从读取目录加载普通音视频。";
         _emptyPick.Text = filtered ? "清除搜索" : _vaultMode ? (folder is null ? "选择密文目录" : !_authenticated ? "解锁目录" : _failedFiles.Count > 0 ? "查看未解锁文件" : "目录选项") : "选择读取目录";
     }
@@ -73,9 +72,9 @@ public sealed partial class MainActivity
     {
         if (_operation is not null) return;
         if (!_vaultMode) { Pick(PickTree); return; }
-        var options = new List<string> { "设置默认加密输出目录", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件", "手动选择 .dx 检查密码" };
+        var options = new List<string> { "设置默认加密输出目录", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件", "手动选择 .dx 检查密钥" };
         if (_authenticated) options.Add("完整校验密文内容");
-        if (_authenticated && _scannedTree is not null && _adapter.Items.Any(f => f.IsEncrypted)) options.Add("修改已解锁文件的密码");
+        if (_authenticated && _scannedTree is not null && _adapter.Items.Any(f => f.IsEncrypted)) options.Add("为已解锁文件更换密钥");
         new AlertDialog.Builder(this)!.SetTitle("密文目录")!
             .SetItems(options.ToArray(), async (_, e) =>
             {
@@ -99,7 +98,7 @@ public sealed partial class MainActivity
             try
             {
                 if (_selecting) EndSelection();
-                _authenticated = false; _proofFile = null; _inspectionUris = null; _passwordBox.Text = "";
+                _authenticated = false; _proofFile = null; _inspectionUris = null;
                 _vaultMode = vault; _temporaryVault = temporary; _scannedTree = null;
                 _adapter.Items.Clear(); _encryptedFiles.Clear(); _search.Text = "";
                 _status.Text = vault ? "解锁后读取目录。" : "点按预览，长按多选。";
@@ -194,14 +193,18 @@ public sealed partial class MainActivity
             var file = _documents.Media(child);
             if (!file.IsEncrypted) throw new IOException();
             _proofFile = file;
-            _passwordRow.Visibility = ViewStates.Visible;
-            _status.Text = "已选择验证文件。请输入它的文件密码或使用指纹。";
+            _status.Text = "已选择验证文件。点解锁并验证指纹。";
         }
         catch (Exception) { _status.Text = "请选择当前密文目录中的 .dx 文件。"; }
     }
 
     private async Task<bool> VerifyDirectory(string folder, char[] password, CancellationToken token)
     {
+        if (_proofFile is null && _restoredSample is { } sample)
+        {
+            _restoredSample = null;
+            SelectProof(sample);
+        }
         var proof = _proofFile;
         bool accepted = await Task.Run(() =>
         {
@@ -215,10 +218,10 @@ public sealed partial class MainActivity
         }, token);
         token.ThrowIfCancellationRequested();
         if (accepted) { _proofFile = null; return true; }
-        _status.Text = "未解锁。请核对文件密码，首次读取旧目录可验证其中一份 .dx。";
+        _status.Text = "未解锁。请核对当前指纹绑定的密钥，首次读取旧目录可验证其中一份 .dx。";
         if (!_destroyed)
-            new AlertDialog.Builder(this)!.SetTitle("验证文件密码")!
-                .SetMessage("请选择本目录中一份 .dx 验证。旧文件需要当时的文件密码、恢复密码或仍有效的原指纹绑定。")!
+            new AlertDialog.Builder(this)!.SetTitle("验证密钥")!
+                .SetMessage("请选择本目录中一份 .dx 验证。请使用对应的指纹绑定；重装后请先导入原 .dxkey。")!
                 .SetNeutralButton("手动选文件检查", (_, _) => Pick(PickInspect))!
                 .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择验证文件", (_, _) => Pick(PickProof))!.ShowSecure();
         return false;

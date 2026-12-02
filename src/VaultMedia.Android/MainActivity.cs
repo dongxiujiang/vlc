@@ -25,9 +25,8 @@ public sealed partial class MainActivity : Activity
     private const int PickOriginal = 100, PickTree = 101, PickMedia = 102, ExportCiphertext = 103;
     private LibVLC? _vlc; private PlaybackController? _playback; private PreviewCache? _cache; private PreviewService? _previews;
     private DocumentAccess _documents = null!; private VideoView _video = null!; private MediaAdapter _adapter = null!; private ListView _list = null!;
-    private TextView _status = null!, _elapsed = null!, _duration = null!; private EditText _passwordBox = null!;
+    private TextView _status = null!, _elapsed = null!, _duration = null!;
     private SeekBar _seek = null!; private ProgressBar _progress = null!;
-    private LinearLayout _passwordRow = null!;
     private MediaSource? _exportSource;
     private readonly Dictionary<string, MediaSource> _encryptedFiles = [];
     private readonly SemaphoreSlim _previewWorker = new(1);
@@ -142,14 +141,6 @@ public sealed partial class MainActivity : Activity
         _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
         root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(60)));
 
-        _passwordRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal, Visibility = ViewStates.Gone };
-        _passwordRow.SetPadding(Dp(16), Dp(4), Dp(16), Dp(10));
-        _passwordBox = new EditText(this) { Hint = "输入文件密码", TextSize = 14, InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants };
-        _passwordBox.SetSingleLine(true); _passwordBox.SetTextColor(Ink); _passwordBox.SetHintTextColor(Muted);
-        _passwordRow.AddView(_passwordBox, new LinearLayout.LayoutParams(0, Dp(48), 1));
-        _passwordBox.ImeOptions = Android.Views.InputMethods.ImeAction.Done;
-        _passwordBox.EditorAction += (_, e) => { if (e.ActionId == Android.Views.InputMethods.ImeAction.Done) { e.Handled = true; _ = UnlockVisibleFiles(); } };
-
         var body = new FrameLayout(this);
         BuildPlayer();
         _libraryPane = new FrameLayout(this) { Clickable = true };
@@ -191,7 +182,6 @@ public sealed partial class MainActivity : Activity
         statusRow.AddView(_cancelTask, new LinearLayout.LayoutParams(Dp(90), Dp(48))); root.AddView(statusRow);
         _recentButton = Button("查看刚加密的文件", () => _ = ChangeMode(true, _recentVault)); root.AddView(_recentButton);
         _navigation = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _navigation.SetBackgroundColor(Color.Rgb(250, 250, 250));
-        root.AddView(_passwordRow);
         _sourceTab = NavigationButton("加密文件", PlayerSymbol.Folder, () => _ = ChangeMode(false));
         _vaultTab = NavigationButton("查看密文", PlayerSymbol.Lock, () => _ = ChangeMode(true));
         _historyTab = NavigationButton("播放历史", PlayerSymbol.List, ShowHistory);
@@ -289,8 +279,6 @@ public sealed partial class MainActivity : Activity
         else Window!.DecorView.SystemUiFlags = _playerExpanded
             ? SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky : SystemUiFlags.LightStatusBar | SystemUiFlags.LightNavigationBar;
         foreach (var control in _playerControls) control.Visibility = _playerExpanded && _controlsVisible ? ViewStates.Visible : ViewStates.Gone;
-        if (_playerExpanded) _passwordRow.Visibility = ViewStates.Gone;
-        else _passwordRow.Visibility = _vaultMode && !_authenticated ? ViewStates.Visible : ViewStates.Gone;
         _recentButton.Visibility = !_vaultMode && !_playerExpanded && _recentVault is not null ? ViewStates.Visible : ViewStates.Gone;
         _statusRow.Visibility = _playerExpanded ? ViewStates.Gone : ViewStates.Visible;
         UpdateTrackButtons();
@@ -346,8 +334,14 @@ public sealed partial class MainActivity : Activity
     protected override async void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode is PickKeyFolder or PickRecoveryKey or PickRecoverySample)
+        {
+            try { KeyPickerResult(requestCode, resultCode, data); }
+            catch (Exception error) { _keyOnReturn = _afterKeyFolder = null; _importKey = null; Error(error); }
+            return;
+        }
         if (requestCode == ExportCiphertext && resultCode != Result.Ok) _exportSource = null;
-        if (requestCode == PickOutput && resultCode != Result.Ok) { _choosingOutput = []; Array.Clear(_draftPassword); _draftPassword = []; return; }
+        if (requestCode == PickOutput && resultCode != Result.Ok) { _choosingOutput = []; return; }
         if (resultCode != Result.Ok || data is null || _operation is not null) return;
         try
         {
@@ -372,7 +366,7 @@ public sealed partial class MainActivity : Activity
                 ContentResolver!.TakePersistableUriPermission(folder, data.Flags & (ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission));
                 SaveOutput(folder.ToString());
                 var inputs = _choosingOutput; _choosingOutput = [];
-                if (inputs.Length > 0) AskEncryptionPassword(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _passwordOutput, _deleteOutput, _outputWorkers);
+                if (inputs.Length > 0) ConfirmEncryption(inputs, Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(folder, Android.Provider.DocumentsContract.GetTreeDocumentId(folder)), _deleteOutput, _outputWorkers);
                 return;
             }
             if (requestCode == PickTree && data.Data is { } tree)
@@ -435,7 +429,6 @@ public sealed partial class MainActivity : Activity
             }
             _scannedTree = tree;
             _adapter.Items.Clear(); _encryptedFiles.Clear();
-            _passwordRow.Visibility = ViewStates.Gone;
             Add(sources);
             _status.Text = "点按预览，长按多选。";
         }
@@ -460,21 +453,18 @@ public sealed partial class MainActivity : Activity
             using var input = source.Open();
             using var destination = ContentResolver!.OpenOutputStream(output, "wt") ?? throw new IOException("无法写入导出位置。");
             await input.CopyToAsync(destination, 1024 * 1024, op.Token); await destination.FlushAsync(op.Token);
-            if (!_destroyed) _status.Text = "密文已导出，可复制到 Windows 用相同密码播放。";
+            if (!_destroyed) _status.Text = "密文副本已导出。";
         }
         finally { _operation = null; }
     }
 
-    private async Task Unlock(char[]? devicePassword = null)
+    private async Task Unlock(char[] typed)
     {
         if (_away || _lockingVault || _operation is not null || !_vaultMode || VaultTree is not { } folder)
         {
-            if (devicePassword is not null) Array.Clear(devicePassword);
+            Array.Clear(typed);
             return;
         }
-        var typed = devicePassword ?? (_passwordBox.Text ?? "").ToCharArray(); _passwordBox.Text = "";
-        if (typed.Length == 0) { _status.Text = "请输入文件密码。"; return; }
-
         using var op = new CancellationTokenSource(); _operation = op;
         try
         {
@@ -716,7 +706,7 @@ public sealed partial class MainActivity : Activity
     }
     protected override void OnDestroy()
     {
-        SavePosition(); _destroyed = true; if (_layoutReady) CancelScrub(); Array.Clear(_draftPassword); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
+        SavePosition(); _destroyed = true; if (_layoutReady) CancelScrub(); _operation?.Cancel(); CancelPreviews(); _handler.RemoveCallbacksAndMessages(null); _ = Shutdown(); base.OnDestroy();
     }
     private async Task Shutdown()
     {

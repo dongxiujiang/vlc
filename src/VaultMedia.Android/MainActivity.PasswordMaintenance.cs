@@ -28,7 +28,7 @@ public sealed partial class MainActivity
         _inspectionUris = uris;
         _proofFile = null;
         _promptOnReturn = false;
-        _status.Text = "输入要检查的恢复密码或文件密码，再点解锁。仅检查手动选中的 .dx。";
+        _status.Text = "点解锁并验证指纹。仅检查手动选中的 .dx。";
     }
 
     private IEnumerable<MediaSource> InspectPicked(Uri tree, Uri[] picked, CancellationToken token)
@@ -46,45 +46,6 @@ public sealed partial class MainActivity
             if (!file.IsEncrypted) throw new IOException("手动检查只支持 .dx 文件。");
             yield return file;
         }
-    }
-
-    private void AskNewPassword(string title, string message, Func<char[], Task> save, bool confirmBackup = false)
-    {
-        if (_operation is not null || _away || _destroyed) return;
-        int visit = _visit;
-        var panel = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        panel.SetPadding(Dp(20), Dp(8), Dp(20), 0);
-        EditText Field(string hint)
-        {
-            var field = new EditText(this) { Hint = hint, InputType = InputTypes.ClassText | InputTypes.TextVariationPassword,
-                ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants };
-            field.SetSingleLine(true); panel.AddView(field); return field;
-        }
-        var first = Field("新密码（至少 8 个字符）");
-        var repeat = Field("再次输入新密码");
-        CheckBox? backedUp = null;
-        if (confirmBackup)
-        {
-            backedUp = new CheckBox(this) { Text = "我已保存旧恢复密码" };
-            panel.AddView(backedUp);
-        }
-        bool Ready() => (first.Text?.Length ?? 0) >= 8 && first.Text == repeat.Text && (backedUp?.Checked ?? true);
-        var dialog = new AlertDialog.Builder(this)!.SetTitle(title)!.SetMessage(message)!.SetView(panel)!
-            .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("保存新密码", async (_, _) =>
-            {
-                if (_away || _destroyed || visit != _visit || _operation is not null) return;
-                var value = (first.Text ?? "").ToCharArray();
-                try { if (Ready()) await save(value); }
-                catch (OperationCanceledException) { }
-                catch (Exception error) { if (!_away && !_destroyed) Error(error); }
-                finally { Array.Clear(value); }
-            })!.CreateSecure();
-        dialog.DismissEvent += (_, _) => { first.Text = ""; repeat.Text = ""; };
-        dialog.Show();
-        var confirm = dialog.GetButton((int)DialogButtonType.Positive)!;
-        void Validate() => confirm.Enabled = Ready();
-        if (backedUp is not null) backedUp.CheckedChange += (_, _) => Validate();
-        first.TextChanged += (_, _) => Validate(); repeat.TextChanged += (_, _) => Validate(); Validate();
     }
 
     private void ChooseItems(string title, string[] names, string action, Action<int[]> next)
@@ -195,12 +156,19 @@ public sealed partial class MainActivity
     {
         if (!_authenticated || _scannedTree is null || _operation is not null) return;
         var files = _adapter.Items.Where(f => f.IsEncrypted).ToArray();
-        ChooseItems("选择要修改密码的文件", files.Select(f => $"{f.DisplayName}\n{DiskPath(f)}").ToArray(),
+        ChooseItems("选择要更换密钥的文件", files.Select(f => $"{f.DisplayName}\n{DiskPath(f)}").ToArray(),
             "下一步", indices =>
             {
                 var selected = indices.Select(i => files[i]).ToArray();
-                AskNewPassword($"修改 {selected.Length} 个文件的密码",
-                    "逐个生成新密文并校验内容，再删除对应旧密文。每次需留出一个文件的空间。修改后请使用新文件密码解锁。", password => RekeyFiles(selected, password));
+                if (KeyFolder is null)
+                {
+                    ChooseKeyFolder(() => _status.Text = "密钥目录已设置。请重新解锁并选择要换密钥的文件。");
+                    return;
+                }
+                new AlertDialog.Builder(this)!.SetTitle($"为 {selected.Length} 个文件更换密钥？")!
+                    .SetMessage("将创建并备份新指纹密钥。逐个校验新密文后删除旧副本。其他文件仍可从锁图标切换原密钥打开。")!
+                    .SetNegativeButton("取消", (_, _) => { })!
+                    .SetPositiveButton("验证指纹", (_, _) => _ = WithBackedKey(true, key => RekeyFiles(selected, key)))!.ShowSecure();
             });
     }
 
@@ -248,7 +216,7 @@ public sealed partial class MainActivity
             if (!_destroyed && !_away && !_lockingVault)
             {
                 await ChangeMode(true, _temporaryVault, force: true, prompt: false);
-                if (!_destroyed && !_away) _status.Text = $"已修改 {done}/{files.Length} 项。请用对应的文件密码重新解锁。{issue}";
+                if (!_destroyed && !_away) _status.Text = $"已修改 {done}/{files.Length} 项。请使用对应的指纹密钥重新解锁。{issue}";
             }
         }
     }

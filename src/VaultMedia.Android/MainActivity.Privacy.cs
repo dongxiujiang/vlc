@@ -128,7 +128,14 @@ public sealed partial class MainActivity
 
     private void PromptAfterReturn()
     {
-        if (!_promptOnReturn || !_resumed || _away || _lockingVault || !HasWindowFocus || _destroyed) return;
+        if (!_resumed || _away || _lockingVault || !HasWindowFocus || _destroyed) return;
+        if (_keyOnReturn is { } action)
+        {
+            _keyOnReturn = null; _promptOnReturn = false;
+            action();
+            return;
+        }
+        if (!_promptOnReturn) return;
         _promptOnReturn = false;
         if (_vaultMode && VaultTree is not null && ActiveBinding is not null) _ = UnlockVisibleFiles();
     }
@@ -140,7 +147,6 @@ public sealed partial class MainActivity
         _inspectionUris = null;
         _visit++;
         UpdatePrivacyCurtain();
-        _passwordBox.Text = "";
         foreach (var dialog in _dialogs.ToArray()) dialog.Dismiss();
         _biometricOperation?.Cancel();
         _navigationStartY = null;
@@ -157,7 +163,6 @@ public sealed partial class MainActivity
         _lockingVault = true;
         UpdatePrivacyCurtain();
         _authenticated = false;
-        _passwordBox.Text = "";
         _search.Text = "";
         _playingTitle.Text = "";
         _scannedTree = null;

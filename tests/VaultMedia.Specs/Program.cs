@@ -64,6 +64,45 @@ try
             }
             Assert(before.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "playback modified ciphertext");
         });
+    await Test("portable key restores old and new media after discarding all local credentials", () =>
+    {
+        foreach (var credential in new[] { Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)), "特殊符号/+和中文旧绑定", System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)) })
+        {
+            var secret = credential.ToCharArray();
+            using var backup = new MemoryStream();
+            RecoveryKeyFile.Write(backup, secret);
+            backup.Position = 0;
+            Assert(RecoveryKeyFile.Matches(backup, secret), "failed backup readback");
+            byte[] media = RandomNumberGenerator.GetBytes(chunk * 2 + 1);
+            using var encrypted = new MemoryStream();
+            using (var input = new MemoryStream(media)) MediaEncryptor.EncryptTo(input, media.Length, encrypted, secret, new(chunk, 100000));
+            Array.Clear(secret);
+            using var externalBackup = new MemoryStream(backup.ToArray());
+            var recovered = RecoveryKeyFile.Read(externalBackup);
+            using var externalFile = new MemoryStream(encrypted.ToArray());
+            using var playback = new EncryptedMediaStream(externalFile, recovered);
+            Array.Clear(recovered);
+            byte[] result = new byte[media.Length];
+            playback.ReadExactly(result);
+            Assert(result.SequenceEqual(media), "restored media differs");
+            using var other = new MemoryStream(encrypted.ToArray());
+            Throws<CryptographicException>(() => EncryptedMediaStream.AuthenticateHeader(other, "unrelated-binding"));
+        }
+    });
+    await Test("incomplete, corrupted, oversized and trailing key data are rejected", () =>
+    {
+        using var backup = new MemoryStream();
+        RecoveryKeyFile.Write(backup, "bound-credential".ToCharArray());
+        var data = backup.ToArray();
+        Throws<EndOfStreamException>(() => RecoveryKeyFile.Read(new MemoryStream(data[..^1])));
+        Throws<InvalidDataException>(() => RecoveryKeyFile.Read(new MemoryStream([.. data, 0])));
+        data[12] ^= 1;
+        Throws<InvalidDataException>(() => RecoveryKeyFile.Read(new MemoryStream(data)));
+        Array.Fill(data, (byte)127, 8, 4);
+        Throws<InvalidDataException>(() => RecoveryKeyFile.Read(new MemoryStream(data)));
+        data[0] ^= 1;
+        Throws<InvalidDataException>(() => RecoveryKeyFile.Read(new MemoryStream(data)));
+    });
     await Test("cipher cleanup distinguishes failed credentials, damaged data and replaced files", () =>
     {
         var path = Encrypt(new byte[chunk + 7]);

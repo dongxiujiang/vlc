@@ -156,16 +156,7 @@ public sealed partial class MainActivity
                 await Unlock(secret);
                 if (_adapter.Items.Any(f => f.Id == entry.Id)) { await Play(source); return; }
             }
-            if (_destroyed || visit != _visit || _away || _lockingVault) return;
-            var password = new EditText(this) { Hint = "输入文件密码", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword };
-            password.SetSingleLine(true);
-            new AlertDialog.Builder(this)!.SetTitle("解锁历史中的加密媒体")!.SetView(password)!
-                .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("解锁并播放", async (_, _) =>
-                {
-                    var typed = (password.Text ?? "").ToCharArray(); password.Text = "";
-                    await Unlock(typed);
-                    if (!_destroyed && _adapter.Items.Any(f => f.Id == entry.Id)) await Play(source);
-                })!.ShowSecure();
+            if (!_destroyed && !_away && visit == _visit) _status.Text = "请从锁图标选择或恢复相应的指纹密钥。";
         }
         catch (Exception) { if (!_destroyed) _status.Text = "无法打开历史文件，请检查文件是否还在，或重新选择读取目录授权。"; }
     }

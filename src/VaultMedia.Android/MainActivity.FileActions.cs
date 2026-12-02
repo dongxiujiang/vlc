@@ -33,7 +33,7 @@ public sealed partial class MainActivity
 
     private void ReleaseUnusedFolder(string? old)
     {
-        if (old is null || old == _preferences.LastFolder || old == _preferences.EncryptionOutputFolder || _history.Any(h => h.Grant == old)) return;
+        if (old is null || old == KeyFolder || old == _preferences.LastFolder || old == _preferences.EncryptionOutputFolder || _history.Any(h => h.Grant == old)) return;
         try { ContentResolver!.ReleasePersistableUriPermission(Uri.Parse(old)!, ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission); }
         catch (Java.Lang.SecurityException) { }
     }
@@ -89,7 +89,6 @@ public sealed partial class MainActivity
             ForgetHistoryFile(file.Id);
             if (!_destroyed)
             {
-                if (_encryptedFiles.Count == 0) _passwordRow.Visibility = Android.Views.ViewStates.Gone;
                 _status.Text = $"已删除 {file.DisplayName}";
             }
         }

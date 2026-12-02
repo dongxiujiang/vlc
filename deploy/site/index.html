@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f6f4ed">
-  <meta name="description" content="下载 VaultMedia 加密媒体播放器，Android 0.3.24 和 Windows 0.3.6。">
+  <meta name="description" content="下载 VaultMedia 加密媒体播放器，Android 0.3.25 和 Windows 0.3.6。">
   <title>下载 VaultMedia · 加密媒体播放器</title>
   <link rel="icon" type="image/png" sizes="128x128" href="/vaultmedia.png">
   <link rel="stylesheet" href="/style.css?v=0.3.21">
@@ -13,14 +13,14 @@
   <header><div class="wrap brand"><img class="mark" src="/vaultmedia.png" width="36" height="36" alt="">VaultMedia</div></header>
   <main class="wrap">
     <section class="intro" aria-labelledby="title">
-      <p class="eyebrow">Android <strong>0.3.24</strong> · Windows <strong>0.3.6</strong></p>
+      <p class="eyebrow">Android <strong>0.3.25</strong> · Windows <strong>0.3.6</strong></p>
       <h1 id="title">加密媒体<br>播放器<span>.</span></h1>
       <p class="description">打开加密文件夹，从预览列表进入全屏播放。音视频在播放器内解密，磁盘上的文件保持加密。</p>
     </section>
     <section class="downloads" aria-labelledby="download-title">
       <h2 id="download-title">选择下载平台</h2>
       <article>
-        <div class="platform"><span class="device phone" aria-hidden="true"></span><div><h3 lang="en">Android</h3><p>0.3.24 · Android 8.0 及以上 · ARM64</p></div></div>
+        <div class="platform"><span class="device phone" aria-hidden="true"></span><div><h3 lang="en">Android</h3><p>0.3.25 · Android 8.0 及以上 · ARM64</p></div></div>
         <p class="detail">下载安装包后，在安卓设备上打开 APK 安装。</p>
         <a class="button" href="/downloads/VaultMedia.apk" download><span>下载 APK</span><span class="size">27.5 MB <b aria-hidden="true">↓</b></span></a>
       </article>
@@ -33,10 +33,10 @@
     </section>
     <section class="release-note" aria-labelledby="guide-title">
       <h2 id="guide-title">首次使用</h2>
-      <details><summary>在手机上加密视频</summary><p>点「加密文件」，选择读取目录，点底部「多选加密」，勾选文件或点「全选」，再点右下角「加密」选择输出位置并确认。已绑定指纹时优先验证指纹。默认逐个校验密文后删除源文件，要保留原片请取消勾选。</p></details>
-      <details><summary>复制恢复密码或修改密码</summary><p>点右上角锁图标，选「查看恢复密码」，验证指纹后可复制或修改。修改绑定用于今后加密的文件。已有密文请先解锁，在「目录选项」中选「修改已解锁文件的密码」。</p></details>
-      <details><summary>清理未解锁的密文</summary><p>在「未解锁文件」中可多选、全选并确认删除。整个目录都无法验证时，可从「目录选项」手动选取 .dx，再输入恢复密码检查。若能解锁但怀疑内容损坏，可运行「完整校验密文内容」。</p></details>
-      <details><summary>打开已有 .dx 文件</summary><p>安卓端点「查看密文」，选择密文目录并验证。首次打开旧目录时，可选其中一份 .dx 验证文件密码。Windows 端打开密文或文件夹，在媒体库输入文件密码并按回车。</p></details>
+      <details><summary>在手机上加密视频</summary><p>点「加密文件」，选择读取目录，点底部「多选加密」，勾选文件或点「全选」，再点右下角「加密」选择输出位置并确认。第一次加密时选择恢复密钥备份目录，按指纹确认。应用会先回读校验 .dxkey，再开始加密。默认逐个校验密文后删除源文件，要保留原片请取消勾选。</p></details>
+      <details><summary>备份密钥和重装后恢复</summary><p>密钥文件保存在你选择的文件夹。重装后，点右上角锁图标，选「从 .dxkey 恢复指纹绑定」，选择备份和一份对应的 .dx，按指纹完成恢复。请分开保管密钥和密文。同时取得两者的人可以解密文件。旧版仍能用指纹打开的文件，可先在锁图标中备份当前指纹密钥。</p></details>
+      <details><summary>清理未解锁的密文</summary><p>在「未解锁文件」中可多选、全选并确认删除。整个目录都无法验证时，可从「目录选项」手动选取 .dx，再验证指纹检查。若能解锁但怀疑内容损坏，可运行「完整校验密文内容」。</p></details>
+      <details><summary>打开已有 .dx 文件</summary><p>安卓端点「查看密文」，选择密文目录并验证。首次打开旧目录时，可选其中一份 .dx 核对指纹密钥。Windows 端打开密文或文件夹，在媒体库输入文件密码并按回车。</p></details>
       <details><summary>播放手势与隐私</summary><p>手机画面左右滑动调进度，左侧上下滑动调亮度，右侧调系统媒体音量，长按以两倍速播放。离开应用会锁定密文目录，返回后重新验证。</p></details>
     </section>
   </main>
