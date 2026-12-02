@@ -96,11 +96,17 @@ public sealed partial class MainActivity
         PersistHistory(); ReleaseUnusedFolder(item.Grant);
     }
 
-    private void RenameHistoryFile(string previous, MediaSource file, string title)
+    private void RenameHistoryFile(string previous, MediaSource file, string title, string? newKey = null)
     {
         int i = _history.FindIndex(h => h.Id == previous);
         if (i < 0) return;
-        _history[i] = _history[i] with { Id = file.Id, Title = title, Grant = GrantFor(file.Id) };
+        string key = _history[i].Key;
+        if (newKey is not null && key != newKey)
+        {
+            _positions.Edit()!.PutLong(newKey, PositionFor(key))!.Remove(key)!.Apply();
+            key = newKey;
+        }
+        _history[i] = _history[i] with { Key = key, Id = file.Id, Title = title, Grant = GrantFor(file.Id) };
         PersistHistory();
     }
 

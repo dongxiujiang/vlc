@@ -317,44 +317,42 @@ public sealed partial class MainActivity
         }
     }
 
-    private async Task RevealEncrypted(CancellationToken token)
+    private async Task RevealEncrypted(CancellationToken token, bool verifyContent = false)
     {
         var files = _encryptedFiles.Values.ToArray();
         var secret = _password;
-        var (matches, authFailed, invalid, unreadable) = await Task.Run(() =>
+        var failed = new CipherCheck?[files.Length];
+        await Task.Run(() =>
         {
-            var matched = new bool[files.Length];
-            int auth = 0, format = 0, read = 0;
             var options = new ParallelOptions { MaxDegreeOfParallelism = DeviceWorkerLimit, CancellationToken = token };
             Parallel.For(0, files.Length, options, i =>
             {
                 try
                 {
-                    using var stream = files[i].Open();
-                    EncryptedMediaStream.AuthenticateHeader(stream, secret);
-                    matched[i] = true;
-                    try
-                    {
-                        if (_originalNames.Read(files[i].Fingerprint()) is string title)
-                            files[i] = files[i] with { DisplayName = title };
-                    }
-                    catch (Exception e) when (e is IOException or Java.Security.GeneralSecurityException or UnauthorizedAccessException)
-                    { /* A missing local title must not prevent authenticated playback. */ }
+                    failed[i] = CipherCheck.Inspect(files[i], secret, verifyContent, token);
+                    if (failed[i] is not null) return;
                 }
-                catch (System.Security.Cryptography.CryptographicException) { Interlocked.Increment(ref auth); }
-                catch (Exception e) when (e is InvalidDataException or EndOfStreamException or OverflowException) { Interlocked.Increment(ref format); }
                 catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException
-                    or Java.IO.IOException or Java.Lang.RuntimeException) { Interlocked.Increment(ref read); }
-
+                    or Java.IO.IOException or Java.Lang.RuntimeException or NotSupportedException)
+                {
+                    failed[i] = new(files[i], "暂时无法读取，请检查目录权限", null, -1);
+                    return;
+                }
+                try
+                {
+                    if (_originalNames.Read(files[i].Fingerprint()) is string title)
+                        files[i] = files[i] with { DisplayName = title };
+                }
+                catch (Exception e) when (e is IOException or Java.Security.GeneralSecurityException or UnauthorizedAccessException
+                    or InvalidDataException or Java.Lang.RuntimeException) { }
             });
-            return (files.Where((_, i) => matched[i]).ToList(), auth, format, read);
         }, token);
         token.ThrowIfCancellationRequested();
-        _adapter.Items.RemoveAll(s => s.IsEncrypted); _adapter.Items.AddRange(matches); _adapter.NotifyDataSetChanged();
-        _status.Text = $"已解锁 {matches.Count}/{files.Length} 个加密文件。" +
-            (authFailed > 0 ? $" {authFailed} 项认证失败，请输入加密当时的文件密码。" : "") +
-            (invalid > 0 ? $" {invalid} 项格式或长度异常。" : "") +
-            (unreadable > 0 ? $" {unreadable} 项无法读取，请重新授权文件夹。" : "");
-        if (matches.Count < files.Length) _passwordRow.Visibility = Android.Views.ViewStates.Visible;
+        _failedFiles.Clear();
+        _failedFiles.AddRange(failed.OfType<CipherCheck>());
+        _adapter.Items.RemoveAll(s => s.IsEncrypted);
+        _adapter.Items.AddRange(files.Where((_, i) => failed[i] is null));
+        _adapter.NotifyDataSetChanged();
+        _status.Text = $"已解锁 {files.Length - _failedFiles.Count} 项，未解锁 {_failedFiles.Count} 项。";
     }
 }

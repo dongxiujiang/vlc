@@ -58,6 +58,19 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
         using var spec = builder.Build()!;
         generator.Init(spec);
         using var key = generator.GenerateKey()!;
+        await SavePassword(key, password, token);
+    }
+
+    public async Task ReplacePassword(char[] password, CancellationToken token)
+    {
+        using var store = KeyStore.GetInstance("AndroidKeyStore")!;
+        store.Load(null);
+        using var key = store.GetKey(_alias, null) ?? throw new IOException("指纹绑定已失效。");
+        await SavePassword(key, password, token);
+    }
+
+    private async Task SavePassword(IKey key, char[] password, CancellationToken token)
+    {
         using var cipher = Cipher.GetInstance("AES/GCM/NoPadding")!;
         cipher.Init(Javax.Crypto.CipherMode.EncryptMode, key);
         var authorized = await Authorize(cipher, token);
@@ -69,6 +82,7 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
             if (iv.Length != 12) throw new IOException("设备返回了不支持的加密参数。");
             var encrypted = authorized.DoFinal(plain)!;
             File.WriteAllBytes(Blob + ".tmp", [.. iv, .. encrypted]);
+            token.ThrowIfCancellationRequested();
             File.Move(Blob + ".tmp", Blob, true);
         }
         finally { CryptographicOperations.ZeroMemory(plain); File.Delete(Blob + ".tmp"); }

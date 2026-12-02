@@ -97,12 +97,8 @@ public sealed partial class MainActivity
                 secret = await existing.Read(op.Token);
             else
             {
-                byte[] random = RandomNumberGenerator.GetBytes(32);
-                try
-                {
-                    secret = new char[44];
-                    Convert.TryToBase64Chars(random, secret, out _);
-                }
+                byte[] random = RandomNumberGenerator.GetBytes(16);
+                try { secret = new char[22]; System.Buffers.Text.Base64Url.EncodeToChars(random, secret); }
                 finally { CryptographicOperations.ZeroMemory(random); }
                 await DeviceBinding.Bind(secret, op.Token);
             }
@@ -126,7 +122,31 @@ public sealed partial class MainActivity
             var label = Label(new string(secret), 16);
             label.SetPadding(Dp(24), Dp(16), Dp(24), Dp(16));
             var dialog = new AlertDialog.Builder(this)!.SetTitle("指纹加密文件的恢复密码")!.SetView(label)!
-                .SetPositiveButton("完成", (_, _) => { })!.CreateSecure();
+                .SetNeutralButton("复制恢复密码", (_, _) =>
+                {
+                    if (_away || _destroyed || visit != _visit || string.IsNullOrEmpty(label.Text)) return;
+                    try
+                    {
+                        var clipboard = (ClipboardManager?)GetSystemService(ClipboardService);
+                        if (clipboard is null) throw new IOException("系统剪贴板不可用。");
+                        using var clip = ClipData.NewPlainText("恢复密码", label.Text)!;
+                        using var extras = new Android.OS.PersistableBundle();
+                        extras.PutBoolean("android.content.extra.IS_SENSITIVE", true);
+                        clip.Description!.Extras = extras;
+                        clipboard.PrimaryClip = clip;
+                        _status.Text = "恢复密码已复制，请粘贴到密码管理器保存。";
+                    }
+                    catch (Exception error) { Error(error); }
+                })!.SetNegativeButton("修改恢复密码", (_, _) =>
+                {
+                    if (!_away && !_destroyed && visit == _visit)
+                        AskNewPassword("修改指纹绑定的恢复密码", "新密码用于今后指纹加密的文件。已有文件仍需旧密码，请先保存旧恢复密码。要给已有文件换密，请先解锁，再到「目录选项」修改文件密码。", async password =>
+                        {
+                            using var op = new CancellationTokenSource(); _operation = _biometricOperation = op;
+                            try { await binding.ReplacePassword(password, op.Token); _status.Text = "已更新指纹绑定的恢复密码。"; }
+                            finally { _biometricOperation = null; _operation = null; }
+                        }, confirmBackup: true);
+                })!.SetPositiveButton("完成", (_, _) => { })!.CreateSecure();
             dialog.DismissEvent += (_, _) => label.Text = "";
             dialog.Show();
         }

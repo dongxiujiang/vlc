@@ -137,6 +137,7 @@ public sealed partial class MainActivity
     {
         if (_destroyed || _away || _privacyCurtain is null) return;
         _away = true;
+        _inspectionUris = null;
         _visit++;
         UpdatePrivacyCurtain();
         _passwordBox.Text = "";
@@ -160,6 +161,7 @@ public sealed partial class MainActivity
         _search.Text = "";
         _playingTitle.Text = "";
         _scannedTree = null;
+        _failedFiles.Clear();
         _adapter.Items.Clear();
         _encryptedFiles.Clear();
         _adapter.NotifyDataSetChanged();

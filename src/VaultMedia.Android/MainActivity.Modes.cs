@@ -56,13 +56,14 @@ public sealed partial class MainActivity
         _emptyDetail.Text = filtered ? "可以清除搜索，查看当前列表。" :
             _vaultMode ? (folder is null ? "选择保存 .dx 密文的目录，验证后即可查看。" : "使用文件密码或已绑定的指纹解锁。") :
             "从读取目录加载普通音视频。";
-        _emptyPick.Text = filtered ? "清除搜索" : _vaultMode ? (folder is null ? "选择密文目录" : "解锁目录") : "选择读取目录";
+        _emptyPick.Text = filtered ? "清除搜索" : _vaultMode ? (folder is null ? "选择密文目录" : !_authenticated ? "解锁目录" : _failedFiles.Count > 0 ? "查看未解锁文件" : "目录选项") : "选择读取目录";
     }
 
     private void EmptyLibraryAction()
     {
         if (_operation is not null || _lockingVault) return;
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) { _search.Text = ""; return; }
+        if (_vaultMode && _authenticated) { if (_failedFiles.Count > 0) ShowFailedFiles(); else DirectoryOptions(); return; }
         if (!_vaultMode) Pick(PickTree);
         else if (VaultTree is null) Pick(PickVaultTree);
         else _ = LibraryAction();
@@ -72,14 +73,20 @@ public sealed partial class MainActivity
     {
         if (_operation is not null) return;
         if (!_vaultMode) { Pick(PickTree); return; }
+        var options = new List<string> { "设置默认加密输出目录", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件", "手动选择 .dx 检查密码" };
+        if (_authenticated) options.Add("完整校验密文内容");
+        if (_authenticated && _scannedTree is not null && _adapter.Items.Any(f => f.IsEncrypted)) options.Add("修改已解锁文件的密码");
         new AlertDialog.Builder(this)!.SetTitle("密文目录")!
-            .SetItems(new[] { "设置默认加密输出目录", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件" }, async (_, e) =>
+            .SetItems(options.ToArray(), async (_, e) =>
             {
                 if (e.Which == 0) OutputOptions();
                 else if (e.Which == 1) Pick(PickVaultTree);
                 else if (e.Which == 2) await ChangeMode(true, null, force: true);
                 else if (VaultTree is null) Pick(PickVaultTree);
-                else Pick(PickProof);
+                else if (e.Which == 3) Pick(PickProof);
+                else if (e.Which == 4) Pick(PickInspect);
+                else if (e.Which == 5) await CheckPayloads();
+                else ChooseFilesToRekey();
             })!.SetNegativeButton("取消", (_, _) => { })!.ShowSecure();
     }
 
@@ -92,7 +99,7 @@ public sealed partial class MainActivity
             try
             {
                 if (_selecting) EndSelection();
-                _authenticated = false; _proofFile = null; _passwordBox.Text = "";
+                _authenticated = false; _proofFile = null; _inspectionUris = null; _passwordBox.Text = "";
                 _vaultMode = vault; _temporaryVault = temporary; _scannedTree = null;
                 _adapter.Items.Clear(); _encryptedFiles.Clear(); _search.Text = "";
                 _status.Text = vault ? "解锁后读取目录。" : "点按预览，长按多选。";
@@ -158,10 +165,26 @@ public sealed partial class MainActivity
         _originalNames.Write(key, previous is null ? record : record + "\n" + previous, replace: true);
     }
 
+    private void RemoveProof(string folder, char[] password)
+    {
+        string key = ProofKey(folder);
+        string? records = _originalNames.Read(key);
+        if (records is null) return;
+        var retained = new List<string>();
+        foreach (string record in records.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            using var stream = new MemoryStream(Convert.FromBase64String(record));
+            try { EncryptedMediaStream.AuthenticateHeader(stream, password); }
+            catch (CryptographicException) { retained.Add(record); }
+        }
+        _originalNames.Write(key, string.Join("\n", retained), replace: true);
+    }
+
     private void SelectProof(Uri selected)
     {
         try
         {
+            _inspectionUris = null;
             var tree = Uri.Parse(VaultTree!)!;
             if (tree.Authority != selected.Authority || !DocumentsContract.IsDocumentUri(this, selected))
                 throw new IOException();
@@ -193,9 +216,10 @@ public sealed partial class MainActivity
         token.ThrowIfCancellationRequested();
         if (accepted) { _proofFile = null; return true; }
         _status.Text = "未解锁。请核对文件密码，首次读取旧目录可验证其中一份 .dx。";
-        if (proof is null && !_destroyed)
+        if (!_destroyed)
             new AlertDialog.Builder(this)!.SetTitle("验证文件密码")!
                 .SetMessage("请选择本目录中一份 .dx 验证。旧文件需要当时的文件密码、恢复密码或仍有效的原指纹绑定。")!
+                .SetNeutralButton("手动选文件检查", (_, _) => Pick(PickInspect))!
                 .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择验证文件", (_, _) => Pick(PickProof))!.ShowSecure();
         return false;
     }

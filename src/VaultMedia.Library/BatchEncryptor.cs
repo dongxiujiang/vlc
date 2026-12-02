@@ -70,6 +70,38 @@ public static class BatchEncryptor
         delete(original);
     }
 
+    public static MediaSource ChangeFilePassword(MediaSource original, char[] current, char[] replacement,
+        Func<MediaSource, MediaSource> writeCopy, Action<MediaSource> prepareCommit, Action<MediaSource> delete, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!original.IsEncrypted || replacement.Length < 8 || current.AsSpan().SequenceEqual(replacement))
+            throw new ArgumentException("请选择密文并输入不同的新密码（至少 8 个字符）。");
+        long length;
+        using (var decoded = new EncryptedMediaStream(original.Open(), current)) length = decoded.Length;
+        var plain = new MediaSource(original.Id, original.DisplayName, length,
+            () => new EncryptedMediaStream(original.Open(), current)) { IsEncrypted = false };
+        var updated = writeCopy(plain);
+        if (updated.Id == original.Id) throw new IOException("新旧文件必须独立保存。");
+        bool deletingOriginal = false;
+        try
+        {
+            VerifyAndDeleteOriginal(plain, updated, replacement, _ =>
+            {
+                prepareCommit(updated);
+                token.ThrowIfCancellationRequested();
+                deletingOriginal = true;
+                delete(original);
+            }, token);
+            return updated;
+        }
+        catch
+        {
+            // A provider may have committed a deletion before reporting an error.
+            if (!deletingOriginal) delete(updated);
+            throw;
+        }
+    }
+
     public static long GetSourceLength(MediaSource source, CancellationToken token)
     {
         if (source.Size >= 0) return source.Size;

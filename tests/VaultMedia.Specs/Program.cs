@@ -64,6 +64,53 @@ try
             }
             Assert(before.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "playback modified ciphertext");
         });
+    await Test("cipher cleanup distinguishes failed credentials, damaged data and replaced files", () =>
+    {
+        var path = Encrypt(new byte[chunk + 7]);
+        var file = MediaSource.FromPath(path);
+        Assert(CipherCheck.Inspect(file, password, true) is null, "healthy file classified as failed");
+        var failure = CipherCheck.Inspect(file, "other-password")!;
+        Assert(failure.StillFails("other-password") && !failure.StillFails(password), "must recheck with current password");
+        var bytes = File.ReadAllBytes(path); bytes[^1] ^= 1; File.WriteAllBytes(path, bytes);
+        var corrupt = CipherCheck.Inspect(file, password, true)!;
+        Assert(corrupt.StillFails(password) && CipherCheck.Inspect(file, password) is null, "bad payload not identified");
+        Throws<OperationCanceledException>(() => corrupt.StillFails(password, new CancellationToken(true)));
+        File.WriteAllBytes(path, [1, 2]);
+        Assert(!failure.StillFails("other-password") && !corrupt.StillFails(password), "stale file selected for deletion");
+        Assert(CipherCheck.Inspect(file, password)!.StillFails(password), "cannot inspect truncated header");
+        Assert(!new CipherCheck(file, "read error", null, -1).StillFails(password), "I/O failure treated as safe to delete");
+    });
+    await Test("password change verifies replacement before deleting old file, preserving both on ambiguous delete", () =>
+    {
+        var data = RandomNumberGenerator.GetBytes(chunk * 3 + 9);
+        var original = MediaSource.FromPath(Encrypt(data));
+        char[] current = password.ToCharArray();
+        char[] replacement = "new-file-password".ToCharArray();
+        string dest = Path.Combine(root, "replacement.dx");
+        bool damage = true;
+        MediaSource Save(MediaSource plain)
+        {
+            using var input = plain.Open();
+            using (var output = File.Create(dest))
+                MediaEncryptor.EncryptTo(input, plain.Size, output, replacement, new(chunk, 100000));
+            if (damage) { var bytes = File.ReadAllBytes(dest); bytes[^1] ^= 1; File.WriteAllBytes(dest, bytes); }
+            return MediaSource.FromPath(dest);
+        }
+        void Delete(MediaSource file) => File.Delete(file.Id);
+        Throws<CryptographicException>(() => BatchEncryptor.ChangeFilePassword(original, current, replacement, Save, _ => {}, Delete, default));
+        Assert(File.Exists(original.Id) && !File.Exists(dest), "failed verification lost original");
+        damage = false;
+        using var cancel = new CancellationTokenSource();
+        Throws<OperationCanceledException>(() => BatchEncryptor.ChangeFilePassword(original, current, replacement, Save, _ => cancel.Cancel(), Delete, cancel.Token));
+        Assert(File.Exists(original.Id) && !File.Exists(dest), "interruption before deletion lost original");
+        Throws<IOException>(() => BatchEncryptor.ChangeFilePassword(original, current, replacement, Save, _ => {}, _ => throw new IOException(), default));
+        Assert(File.Exists(original.Id) && File.Exists(dest), "ambiguous deletion discarded verified replacement");
+        var saved = BatchEncryptor.ChangeFilePassword(original, current, replacement, Save, _ => {}, Delete, default);
+        Assert(!File.Exists(original.Id) && CipherCheck.Inspect(saved, current) is not null, "old password still usable");
+        using var reader = new EncryptedMediaStream(saved.Open(), replacement);
+        var decoded = new byte[data.Length]; reader.ReadExactly(decoded);
+        Assert(decoded.SequenceEqual(data), "changed file content");
+    });
     await Test("folder unlock authenticates only the header and checks the container length", () =>
     {
         string path = Encrypt(new byte[chunk + 17]);

@@ -69,6 +69,8 @@ public sealed partial class MainActivity
                     if (ReferenceEquals(result.File, file)) { skipped++; continue; }
                     _encryptedFiles.Remove(file.Id);
                     _encryptedFiles[result.File.Id] = result.File;
+                    int failedIndex = _failedFiles.FindIndex(f => f.File.Id == file.Id);
+                    if (failedIndex >= 0) _failedFiles[failedIndex] = _failedFiles[failedIndex] with { File = result.File };
                     var index = _adapter.Items.FindIndex(s => s.Id == file.Id);
                     if (index >= 0) _adapter.Items[index] = result.File with { DisplayName = result.Title };
                     RenameHistoryFile(file.Id, result.File, result.Title);

@@ -55,7 +55,7 @@ internal sealed class DocumentAccess(ContentResolver resolver)
         return stats.AvailableBytes;
     }
 
-    public MediaSource WriteEncrypted(MediaSource file, Uri directory, char[] password, IProgress<EncryptionProgress> progress, CancellationToken token)
+    public MediaSource WriteEncrypted(MediaSource file, Uri directory, char[] password, IProgress<EncryptionProgress>? progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         long length = BatchEncryptor.GetSourceLength(file, token);

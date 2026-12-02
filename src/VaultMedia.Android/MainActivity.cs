@@ -160,6 +160,7 @@ public sealed partial class MainActivity : Activity
         var search = _search = new EditText(this) { Hint = "搜索媒体库", Text = _query, TextSize = 14, Background = null, ContentDescription = "搜索媒体库" }; search.SetSingleLine(true); search.SetTextColor(Ink); search.SetHintTextColor(Muted); search.SetPadding(Dp(10), 0, 0, 0);
         search.TextChanged += (_, _) => { _query = search.Text ?? ""; _adapter.SetQuery(_query); };
         searchRow.AddView(search, new LinearLayout.LayoutParams(0, Dp(48), 1)); library.AddView(searchRow);
+        _failedButton = Button("查看未解锁文件", ShowFailedFiles); library.AddView(_failedButton);
         var section = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; section.SetPadding(Dp(18), Dp(4), Dp(18), Dp(10)); section.SetGravity(GravityFlags.CenterVertical);
         var sectionLabel = _folderLabel = Label("", 13, AccentText);
         sectionLabel.SetSingleLine(true); sectionLabel.Ellipsize = TextUtils.TruncateAt.Middle; sectionLabel.SetTypeface(null, TypefaceStyle.Bold); section.AddView(sectionLabel, new LinearLayout.LayoutParams(0, Dp(28), 1));
@@ -224,6 +225,8 @@ public sealed partial class MainActivity : Activity
         _randomNames.Visibility = !_selecting && _scannedTree is not null && _adapter.Items.Any(s => s.IsEncrypted) ? ViewStates.Visible : ViewStates.Gone;
         _emptyState.Visibility = _adapter.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
         UpdateModeUi();
+        _failedButton.Visibility = _vaultMode && _authenticated && _failedFiles.Count > 0 ? ViewStates.Visible : ViewStates.Gone;
+        if (_failedButton.Visibility == ViewStates.Visible) _failedButton.Text = $"未解锁文件 ({_failedFiles.Count}) · 查看与清理";
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
     }
@@ -326,13 +329,13 @@ public sealed partial class MainActivity : Activity
         var intent = new Intent(directory ? Intent.ActionOpenDocumentTree : Intent.ActionOpenDocument);
         intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantPersistableUriPermission);
         intent.AddFlags(ActivityFlags.GrantWriteUriPermission);
-        if ((directory || request == PickProof) && (request == PickTree ? _preferences.LastFolder : VaultTree) is { } initial)
+        if ((directory || request is PickProof or PickInspect) && (request == PickTree ? _preferences.LastFolder : VaultTree) is { } initial)
             intent.PutExtra(Android.Provider.DocumentsContract.ExtraInitialUri, Uri.Parse(initial));
         if (!directory)
         {
             intent.AddCategory(Intent.CategoryOpenable); intent.SetType("*/*"); intent.PutExtra(Intent.ExtraAllowMultiple, request != PickProof);
         }
-        if (request == PickProof && new Intent(Intent.ActionOpenDocumentTree).ResolveActivity(PackageManager!) is { } picker)
+        if (request is (PickProof or PickInspect) && new Intent(Intent.ActionOpenDocumentTree).ResolveActivity(PackageManager!) is { } picker)
         {
             // Use the document provider UI that granted the folder, preserving the document ID on OEM pickers.
             intent.SetPackage(picker.PackageName);
@@ -348,6 +351,7 @@ public sealed partial class MainActivity : Activity
         if (resultCode != Result.Ok || data is null || _operation is not null) return;
         try
         {
+            if (requestCode == PickInspect) { await AcceptInspectionSelection(data); return; }
             if (requestCode == PickProof && data.Data is { } proof) { SelectProof(proof); return; }
             if (requestCode == PickVaultTree && data.Data is { } other)
             {
@@ -477,31 +481,51 @@ public sealed partial class MainActivity : Activity
             await ClearUnlock();
             _encryptedFiles.Clear();
             op.Token.ThrowIfCancellationRequested();
-            if (!await VerifyDirectory(folder, typed, op.Token) || _destroyed) return;
+            var picked = _inspectionUris; _inspectionUris = null;
+            if (_destroyed || (picked is null && !await VerifyDirectory(folder, typed, op.Token))) return;
             op.Token.ThrowIfCancellationRequested();
             _status.Text = "正在读取已验证的目录…";
             var tree = Uri.Parse(folder)!;
-            var candidates = await Task.Run(() => _documents.ScanTree(tree, true, op.Token, encrypted: true)
+            var candidates = await Task.Run(() => (picked is null ? _documents.ScanTree(tree, true, op.Token, encrypted: true) : InspectPicked(tree, picked, op.Token))
                 .OrderBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray(), op.Token);
             op.Token.ThrowIfCancellationRequested();
             foreach (var file in candidates) _encryptedFiles[file.Id] = file;
-            _scannedTree = tree;
+            _scannedTree = picked is null ? tree : null;
             _password = typed;
-            var secret = _password; _cache = await Task.Run(() => new PreviewCache(Path.Combine(DataPath, "previews"), secret));
+            await RevealEncrypted(op.Token);
             op.Token.ThrowIfCancellationRequested();
-            if (_destroyed) { _cache.Dispose(); return; }
-            _previews = new(MediaEngine(), _cache); await RevealEncrypted(op.Token);
-            bool matched = _adapter.Items.Any(s => s.IsEncrypted);
-            _authenticated = matched;
-            if (!matched) { await ClearUnlock(); _status.Text = "没有可用此凭据打开的媒体。"; }
-            _passwordRow.Visibility = _adapter.Items.Count(s => s.IsEncrypted) == _encryptedFiles.Count && matched ? ViewStates.Gone : ViewStates.Visible;
+            if (_adapter.Items.Any(f => f.IsEncrypted))
+            {
+                _cache = await Task.Run(() => new PreviewCache(Path.Combine(DataPath, "previews"), typed), op.Token);
+                op.Token.ThrowIfCancellationRequested();
+                _previews = new(MediaEngine(), _cache);
+            }
+            _authenticated = true;
+            _adapter.NotifyDataSetChanged();
         }
+        catch (OperationCanceledException) { }
         catch (Exception error) { Error(error); }
-        finally { if (!ReferenceEquals(typed, _password)) Array.Clear(typed); _operation = null; if (!_destroyed) RefreshLibrary(); }
+        finally
+        {
+            try
+            {
+                if (!_authenticated && !_destroyed && ReferenceEquals(typed, _password))
+                {
+                    _encryptedFiles.Clear();
+                    await ClearUnlock();
+                }
+            }
+            finally
+            {
+                if (!ReferenceEquals(typed, _password)) Array.Clear(typed);
+                _operation = null;
+                if (!_destroyed) RefreshLibrary();
+            }
+        }
     }
     private async Task ClearUnlock()
     {
-        _authenticated = false; _previews = null;
+        _authenticated = false; _failedFiles.Clear(); _previews = null;
         CancelPreviews();
         _adapter.Items.RemoveAll(s => s.IsEncrypted);
         if (_currentSource?.IsEncrypted == true) await Stop();
