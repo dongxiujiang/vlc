@@ -27,20 +27,34 @@ public sealed partial class MainActivity
     {
         _recentButton.Visibility = !_playerExpanded && !_vaultMode && _recentVault is not null ? ViewStates.Visible : ViewStates.Gone;
         _sourceTab.Selected = !_vaultMode; _vaultTab.Selected = _vaultMode;
-        _sourceTab.SetTextColor(_vaultMode ? Muted : Accent); _vaultTab.SetTextColor(_vaultMode ? Accent : Muted);
+        _sourceTab.SetTextColor(_vaultMode ? Muted : AccentText); _vaultTab.SetTextColor(_vaultMode ? AccentText : Muted);
         _openFile.Visibility = _vaultMode ? ViewStates.Gone : ViewStates.Visible;
         _folderOptions.Text = _vaultMode ? "目录选项" : "更改";
         var folder = _vaultMode ? VaultTree : _preferences.LastFolder;
-        string path = _vaultMode && !_authenticated ? "已锁定" : folder is null ? "未选择" : DocumentsContract.GetTreeDocumentId(Uri.Parse(folder)) ?? folder;
+        string path = folder is null ? "未选择" : _vaultMode && !_authenticated ? "已锁定" : DocumentsContract.GetTreeDocumentId(Uri.Parse(folder)) ?? folder;
         _folderLabel.Text = (_vaultMode ? "密文目录 · " : "读取目录 · ") + path;
         _folderLabel.ContentDescription = _folderLabel.Text;
-        _mainAction.Text = _vaultMode ? (_authenticated ? "切换密码" : "解锁") : _selecting ? $"加密所选 ({_selected.Count})" : "多选加密";
+        _mainAction.Text = _vaultMode ? (folder is null ? "选择目录" : _authenticated ? "重新锁定" : "解锁") : _selecting ? $"加密所选 ({_selected.Count})" : NeedsSourceFolder ? "选择目录" : "多选加密";
+        if (_search.Parent is View searchRow) searchRow.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _list.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _libraryCount.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
         _passwordRow.Visibility = _vaultMode && !_playerExpanded && !_authenticated ? ViewStates.Visible : ViewStates.Gone;
-        _emptyTitle.Text = _vaultMode ? (_authenticated ? "没有匹配的媒体" : "密文目录已锁定") : "选择要加密的文件";
-        _emptyDetail.Text = _vaultMode ? "使用文件密码或已绑定的指纹解锁。" : "从读取目录加载普通音视频。";
-        _emptyPick.Text = _vaultMode ? "目录选项" : "选择读取目录";
+        bool filtered = _adapter.Items.Count > 0 && _adapter.Count == 0;
+        _emptyTitle.Text = filtered ? "没有匹配的文件" : folder is null ? "先选择文件夹" :
+            _vaultMode ? (_authenticated ? "没有可预览的文件" : "密文目录已锁定") : "目录中没有可加密的媒体";
+        _emptyDetail.Text = filtered ? "可以清除搜索，查看当前列表。" :
+            _vaultMode ? (folder is null ? "选择保存 .dx 密文的目录，验证后即可查看。" : "使用文件密码或已绑定的指纹解锁。") :
+            "从读取目录加载普通音视频。";
+        _emptyPick.Text = filtered ? "清除搜索" : _vaultMode ? (folder is null ? "选择密文目录" : "解锁目录") : "选择读取目录";
+    }
+
+    private void EmptyLibraryAction()
+    {
+        if (_operation is not null || _lockingVault) return;
+        if (_adapter.Items.Count > 0 && _adapter.Count == 0) { _search.Text = ""; return; }
+        if (!_vaultMode) Pick(PickTree);
+        else if (VaultTree is null) Pick(PickVaultTree);
+        else _ = LibraryAction();
     }
 
     private void DirectoryOptions()
@@ -85,15 +99,17 @@ public sealed partial class MainActivity
         else if (vault && prompt && VaultTree is not null && ActiveBinding is not null) await UnlockVisibleFiles();
     }
 
+    private bool NeedsSourceFolder => !_selecting && _preferences.LastFolder is null && _adapter.Items.Count == 0;
+
     private async Task LibraryAction()
     {
         if (_operation is not null) return;
-        if (!_vaultMode) { SelectForEncryption(); return; }
-        if (VaultTree is null) { DirectoryOptions(); return; }
+        if (!_vaultMode) { if (NeedsSourceFolder) Pick(PickTree); else SelectForEncryption(); return; }
+        if (VaultTree is null) { Pick(PickVaultTree); return; }
         if (_authenticated)
         {
             await ChangeMode(true, _temporaryVault, force: true, prompt: false);
-            ShowPasswordEntry();
+            _status.Text = "已锁定。再次查看时请解锁。";
         }
         else await UnlockVisibleFiles();
     }

@@ -35,7 +35,7 @@ public partial class MainWindow : Window
         InitializeComponent(); _preferences = PlaybackPreferences.Load(SettingsPath);
         MediaList.ItemsSource = _rows;
         Recursive.IsChecked = _preferences.RecursiveFolders;
-        _rows.CollectionChanged += (_, _) => EmptyLibrary.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ((System.Collections.Specialized.INotifyCollectionChanged)MediaList.Items).CollectionChanged += (_, _) => UpdateLibrarySummary();
         Speed.ItemsSource = PlaybackPreferences.Rates; Speed.SelectedItem = _preferences.Rate;
         SkipStep.ItemsSource = PlaybackPreferences.SeekSteps; SkipStep.SelectedItem = _preferences.SeekSeconds; UpdateSkipLabels();
         CollectionViewSource.GetDefaultView(_rows).Filter = item => item is MediaRow row && row.Name.Contains(SearchBox.Text, StringComparison.OrdinalIgnoreCase);
@@ -76,10 +76,10 @@ public partial class MainWindow : Window
                 op.Token.ThrowIfCancellationRequested(); _rows.Add(new(sources[i]));
                 if (i % 128 == 127) await Dispatcher.Yield(DispatcherPriority.Background);
             }
-            CountLabel.Text = $"{_rows.Count} 项";
+            UpdateLibrarySummary();
             _preferences = _preferences with { LastFolder = Path.GetFullPath(folder), RecursiveFolders = recursive };
             UpdateTrackButtons();
-            Status.Text = $"已扫描 {_rows.Count} 个加密媒体。输入密码并点击解析。";
+            Status.Text = $"已扫描 {_rows.Count} 个加密媒体。输入密码并点击解锁。";
             SavePreferences();
             if (_password.Length > 0) foreach (var row in _visible.ToArray()) RequestPreview(row);
         }
@@ -97,26 +97,45 @@ public partial class MainWindow : Window
     private void AddSources(IEnumerable<MediaSource> sources)
     {
         var ids = _rows.Select(r => r.Source.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var source in sources) if (ids.Add(source.Id)) _rows.Add(new(source)); CountLabel.Text = $"{_rows.Count} 项";
+        foreach (var source in sources) if (ids.Add(source.Id)) _rows.Add(new(source));
+        UpdateLibrarySummary();
     }
     private async void UnlockClick(object sender, RoutedEventArgs e)
     {
         if (!_ready || _vlc is null || _operation is not null) return;
         using var operation = new CancellationTokenSource(); _operation = operation; Busy(true);
-        CancelPreviews(); _cache?.Dispose(); Array.Clear(_password); _password = LibraryPassword.Password.ToCharArray(); LibraryPassword.Clear();
-        if (_password.Length == 0) { _previews = null; Status.Text = "请输入文件密码。"; _operation = null; Busy(false); return; }
+        var typed = LibraryPassword.Password.ToCharArray(); LibraryPassword.Clear();
+        CancelPreviews(); _previews = null;
+        var previous = _password; _password = [];
+        foreach (var row in _rows) { row.Image = null; row.Detail = $"{row.Source.Size / 1048576.0:F1} MiB · 待验证"; }
         try
         {
-            var secret = _password;
+            if (_playback is { HasMedia: true })
+            {
+                Video.Visibility = Visibility.Hidden; EmptyVideo.Visibility = Visibility.Visible;
+                _currentRow = null; NowPlaying.Text = "尚未播放"; UpdateTrackButtons();
+                await _playback.StopAsync();
+            }
+            await Task.WhenAll(_pending.ToArray());
+            _cache?.Dispose(); _cache = null;
+            if (typed.Length == 0) { Status.Text = "请输入文件密码。"; LibraryPassword.Focus(); return; }
+            operation.Token.ThrowIfCancellationRequested();
+            if (_closing) return;
+            var secret = typed;
             _cache = await Task.Run(() => new PreviewCache(Path.Combine(_data, "previews"), secret));
-            if (_closing) { _cache.Dispose(); return; }
-            _previews = new(_vlc, _cache);
-            foreach (var row in _rows) { row.Image = null; row.Detail = $"{row.Source.Size / 1048576.0:F1} MiB · 待解析"; }
+            if (operation.IsCancellationRequested || _closing)
+            {
+                _cache.Dispose(); _cache = null;
+                operation.Token.ThrowIfCancellationRequested();
+                return;
+            }
+            _password = typed; _previews = new(_vlc, _cache);
             foreach (var row in _visible.ToArray()) RequestPreview(row);
-            Status.Text = "点击预览或文件名即可全屏播放。";
+            Status.Text = _rows.Count == 0 ? "请打开 .dx 文件或密文文件夹。" : "预览将逐项验证密码。点击已验证的媒体即可播放。";
         }
+        catch (OperationCanceledException) { Status.Text = "已取消解锁。"; }
         catch (Exception error) { ShowError(error); }
-        finally { _operation = null; Busy(false); }
+        finally { Array.Clear(previous); if (!ReferenceEquals(typed, _password)) Array.Clear(typed); _operation = null; Busy(false); }
     }
     private void RowLoaded(object sender, RoutedEventArgs e)
     {
@@ -145,7 +164,7 @@ public partial class MainWindow : Window
         try
         {
             var preview = await service.GetAsync(row.Source, secret, token);
-            if (token.IsCancellationRequested || !_visible.Contains(row)) return;
+            if (token.IsCancellationRequested || !_visible.Contains(row)) { CryptographicOperations.ZeroMemory(preview.Pixels); return; }
             row.Detail = $"{Format(preview.DurationMs)} · {(preview.Kind == "audio" ? "音频" : "视频")} · {row.Source.Size / 1048576.0:F1} MiB";
             if (preview.Pixels.Length > 0)
             {
@@ -164,7 +183,7 @@ public partial class MainWindow : Window
     private async Task PlayRow(MediaRow row)
     {
         if (_playback is null || _operation is not null || _closing) return;
-        if (_password.Length == 0) { Status.Text = "请先输入密码并解析列表。"; LibraryPassword.Focus(); return; }
+        if (_password.Length == 0) { Status.Text = "请先输入文件密码并点击解锁。"; LibraryPassword.Focus(); return; }
         using var op = new CancellationTokenSource(); _operation = op; Busy(true); CancelPreviews();
         try
         {
@@ -253,11 +272,24 @@ public partial class MainWindow : Window
     private void SeekEnd(object sender, MouseButtonEventArgs e) { _dragging = false; if (_playback?.Player.IsSeekable == true) _playback.Player.Position = (float)(Timeline.Value / 1000); }
     private void CancelPreviews() { _generation++; _previewCts.Cancel(); _previewCts.Dispose(); _previewCts = new(); }
     private void CancelClick(object sender, RoutedEventArgs e) => _operation?.Cancel();
-    private void SearchChanged(object sender, TextChangedEventArgs e) { if (MediaList is not null) { CollectionViewSource.GetDefaultView(_rows)?.Refresh(); UpdateTrackButtons(); } }
+    private void UpdateLibrarySummary()
+    {
+        int count = MediaList.Items.Count;
+        EmptyLibrary.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool filtered = SearchBox.Text.Length > 0 && _rows.Count > 0;
+        CountLabel.Text = filtered ? $"{count} / {_rows.Count} 项" : $"{_rows.Count} 项";
+        EmptyTitle.Text = filtered ? "没有匹配的文件" : "媒体库还是空的";
+        EmptyHint.Text = filtered ? "清空搜索框可查看全部文件。" : "打开加密文件夹，或导入音视频进行加密。";
+    }
+    private void PasswordKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { e.Handled = true; UnlockClick(sender, e); }
+    }
+    private void SearchChanged(object sender, TextChangedEventArgs e) { if (MediaList is not null) { CollectionViewSource.GetDefaultView(_rows)?.Refresh(); UpdateLibrarySummary(); UpdateTrackButtons(); } }
     private void ToggleListClick(object sender, RoutedEventArgs e)
     {
         var show = LibraryPane.Visibility != Visibility.Visible; LibraryPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        LibraryColumn.MinWidth = show ? 280 : 0; LibraryColumn.Width = new(show ? 330 : 0); SplitterColumn.Width = new(show ? 1 : 0);
+        LibraryColumn.MinWidth = show ? 280 : 0; LibraryColumn.Width = new(show ? 330 : 0); SplitterColumn.Width = new(show ? 5 : 0);
     }
     private void FullScreenClick(object sender, RoutedEventArgs e)
     {
@@ -276,13 +308,12 @@ public partial class MainWindow : Window
     }
     private void WindowKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.OriginalSource is TextBox or PasswordBox) return;
+        if (e.Key == Key.F11 || (e.Key == Key.Escape && _fullScreen)) { e.Handled = true; FullScreenClick(sender, e); return; }
+        if (LibraryPassword.IsKeyboardFocusWithin || SearchBox.IsKeyboardFocusWithin || Speed.IsKeyboardFocusWithin || SkipStep.IsKeyboardFocusWithin || Volume.IsKeyboardFocusWithin || Timeline.IsKeyboardFocusWithin) return;
         if (e.Key == Key.Enter && MediaList.IsKeyboardFocusWithin && MediaList.SelectedItem is MediaRow row) { e.Handled = true; _ = PlayRow(row); return; }
         if (e.Key == Key.Left) { _playback?.Skip(-1); e.Handled = true; }
         if (e.Key == Key.Right) { _playback?.Skip(1); e.Handled = true; }
-        if (e.Key == Key.Space) { _playback?.Pause(); e.Handled = true; }
-        if (e.Key == Key.Escape && _fullScreen) FullScreenClick(sender, e);
-        if (e.Key == Key.F11) { FullScreenClick(sender, e); e.Handled = true; }
+        if (e.Key == Key.Space && Keyboard.FocusedElement is not Button) { _playback?.Pause(); e.Handled = true; }
     }
     private async void FilesDropped(object sender, DragEventArgs e)
     {

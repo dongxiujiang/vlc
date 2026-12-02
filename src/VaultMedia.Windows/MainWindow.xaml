@@ -9,22 +9,22 @@
       </Menu><TextBlock DockPanel.Dock="Right" Text="VaultMedia" Foreground="#8B8D91" Margin="12,5"/>
     </DockPanel>
     <Grid Grid.Row="1">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="SplitterColumn" Width="1"/><ColumnDefinition x:Name="LibraryColumn" Width="330" MinWidth="280"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="SplitterColumn" Width="5"/><ColumnDefinition x:Name="LibraryColumn" Width="330" MinWidth="280"/></Grid.ColumnDefinitions>
       <Grid Background="#101112">
         <vlc:VideoView x:Name="Video" Visibility="Hidden" MouseDoubleClick="FullScreenClick"/>
         <StackPanel x:Name="EmptyVideo" HorizontalAlignment="Center" VerticalAlignment="Center">
           <Border Width="74" Height="74" CornerRadius="37" BorderBrush="#5E4229" BorderThickness="1" Background="#211C17" HorizontalAlignment="Center"><Path Data="{StaticResource PlayIcon}" Fill="#EF7900" Width="24" Height="29" Stretch="Uniform" Margin="5,0,0,0"/></Border>
-          <TextBlock Text="VaultMedia" Foreground="#E5E5E5" FontSize="25" FontWeight="Light" HorizontalAlignment="Center" Margin="0,20,0,6"/><TextBlock Text="打开媒体，开始播放" Foreground="#8C8C8C" FontSize="13" HorizontalAlignment="Center"/>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0"><Button Content="打开文件" Click="OpenClick" Background="#EF7900" Foreground="White" BorderThickness="0" Padding="18,9"/><Button Content="打开文件夹" Click="FolderClick" Background="#262626" Foreground="#D6D6D6" BorderBrush="#404040" Padding="18,9"/></StackPanel>
+          <TextBlock Text="VaultMedia" Foreground="#E5E5E5" FontSize="25" FontWeight="Light" HorizontalAlignment="Center" Margin="0,20,0,6"/><TextBlock Text="打开 .dx 文件，输入文件密码后播放" Foreground="#8C8C8C" FontSize="13" HorizontalAlignment="Center"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0"><Button Content="打开密文" Click="OpenClick" Background="#EF7900" Foreground="#2A2C30" BorderThickness="0" Padding="18,9"/><Button Content="打开文件夹" Click="FolderClick" Background="#262626" Foreground="#D6D6D6" BorderBrush="#404040" Padding="18,9"/></StackPanel>
         </StackPanel>
       </Grid>
-      <GridSplitter Grid.Column="1" Width="1" HorizontalAlignment="Stretch" Background="#DADCE0"/>
+      <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#DADCE0"/>
       <Grid x:Name="LibraryPane" Grid.Column="2" Background="#FFFFFF">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Grid Margin="18,18,18,15"><TextBlock Text="媒体库" FontWeight="SemiBold" FontSize="17"/><TextBlock x:Name="CountLabel" Text="0 项" HorizontalAlignment="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/></Grid>
         <StackPanel Grid.Row="1" Margin="16,0,16,10"><TextBlock Text="搜索文件名" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,0,0,5"/><TextBox x:Name="SearchBox" TextChanged="SearchChanged" ToolTip="搜索文件名" AutomationProperties.Name="搜索媒体库"/>
           <TextBlock Text="文件密码" Foreground="{StaticResource Muted}" Margin="0,13,0,5" FontSize="11"/>
-          <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><PasswordBox x:Name="LibraryPassword" ToolTip="加密或解锁文件所用的密码" AutomationProperties.Name="文件密码"/><Button Grid.Column="1" Content="解锁" Click="UnlockClick" Background="#EF7900" Foreground="White" BorderThickness="0" Margin="7,0,0,0" Padding="17,7"/></Grid>
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><PasswordBox x:Name="LibraryPassword" KeyDown="PasswordKeyDown" ToolTip="加密或解锁文件所用的密码" AutomationProperties.Name="文件密码"/><Button Grid.Column="1" Content="解锁" Click="UnlockClick" Background="#EF7900" Foreground="#2A2C30" BorderThickness="0" Margin="7,0,0,0" Padding="17,7"/></Grid>
           <CheckBox x:Name="Recursive" Content="包含子文件夹" IsChecked="True" Foreground="{StaticResource Muted}" Margin="0,10,0,2" FontSize="11"/>
         </StackPanel>
         <ListBox x:Name="MediaList" Grid.Row="2" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
@@ -37,7 +37,7 @@
             <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding Detail}" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/></StackPanel>
           </Grid></DataTemplate></ListBox.ItemTemplate>
         </ListBox>
-        <StackPanel x:Name="EmptyLibrary" Grid.Row="2" Margin="28,35,28,0" VerticalAlignment="Top"><Path Data="{StaticResource ListIcon}" Width="26" Height="26" Fill="#C1C5CB" Stretch="Uniform" HorizontalAlignment="Center"/><TextBlock Text="媒体库还是空的" HorizontalAlignment="Center" FontSize="13" Margin="0,16,0,6"/><TextBlock Text="打开加密文件夹，或导入音视频进行加密。" Foreground="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" TextAlignment="Center"/></StackPanel>
+        <StackPanel x:Name="EmptyLibrary" Grid.Row="2" Margin="28,35,28,0" VerticalAlignment="Top"><Path Data="{StaticResource ListIcon}" Width="26" Height="26" Fill="#C1C5CB" Stretch="Uniform" HorizontalAlignment="Center"/><TextBlock x:Name="EmptyTitle" Text="媒体库还是空的" HorizontalAlignment="Center" FontSize="13" Margin="0,16,0,6"/><TextBlock x:Name="EmptyHint" Text="打开加密文件夹，或导入音视频进行加密。" Foreground="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" TextAlignment="Center"/></StackPanel>
         <Border Grid.Row="3" BorderBrush="#EEEEEE" BorderThickness="0,1,0,0" Padding="12,8"><Button Content="＋  导入并加密" Click="ImportClick" HorizontalAlignment="Stretch"/></Border>
       </Grid>
     </Grid>
@@ -45,7 +45,7 @@
       <Grid Margin="2,0,2,2"><TextBlock x:Name="NowPlaying" Text="尚未播放" FontSize="11" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,160,0"/><TextBlock x:Name="Clock" Text="00:00 / 00:00" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource Muted}"/></Grid>
       <Slider x:Name="Timeline" Style="{StaticResource SeekSlider}" Minimum="0" Maximum="1000" IsMoveToPointEnabled="True" PreviewMouseLeftButtonDown="SeekStart" PreviewMouseLeftButtonUp="SeekEnd" AutomationProperties.Name="播放进度"/>
       <Grid Margin="0,5,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal"><Button x:Name="PauseButton" Style="{StaticResource IconButton}" Content="{StaticResource PlayIcon}" Click="PauseClick" Background="#EF7900" Foreground="White" Width="40" Height="36" Padding="11" ToolTip="播放 / 暂停（空格）" AutomationProperties.Name="播放或暂停"/>
+        <StackPanel Orientation="Horizontal"><Button x:Name="PauseButton" Style="{StaticResource IconButton}" Content="{StaticResource PlayIcon}" Click="PauseClick" Background="#EF7900" Foreground="#2A2C30" Width="40" Height="36" Padding="11" ToolTip="播放 / 暂停（空格）" AutomationProperties.Name="播放或暂停"/>
           <Button x:Name="PreviousButton" IsEnabled="False" Style="{StaticResource IconButton}" Content="{StaticResource PreviousIcon}" Click="PreviousClick" ToolTip="上一项" AutomationProperties.Name="上一项"/><Button x:Name="BackButton" Style="{StaticResource IconButton}" Content="{StaticResource BackIcon}" Click="BackClick" ToolTip="后退 10 秒" AutomationProperties.Name="后退"/><Button Style="{StaticResource IconButton}" Content="{StaticResource StopIcon}" Click="StopClick" ToolTip="停止" AutomationProperties.Name="停止"/><Button x:Name="ForwardButton" Style="{StaticResource IconButton}" Content="{StaticResource ForwardIcon}" Click="ForwardClick" ToolTip="快进 10 秒" AutomationProperties.Name="快进"/>
           <Button x:Name="NextButton" IsEnabled="False" Style="{StaticResource IconButton}" Content="{StaticResource NextIcon}" Click="NextClick" ToolTip="下一项" AutomationProperties.Name="下一项"/><Border Width="1" Height="18" Background="#D8DADF" Margin="10,0"/><Button Style="{StaticResource IconButton}" Content="{StaticResource ListIcon}" Click="ToggleListClick" ToolTip="媒体列表" AutomationProperties.Name="显示媒体列表"/><Button Style="{StaticResource IconButton}" Content="{StaticResource FullScreenIcon}" Click="FullScreenClick" ToolTip="全屏（F11）" AutomationProperties.Name="全屏"/>
         </StackPanel>

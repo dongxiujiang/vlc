@@ -12,9 +12,12 @@ main { display: grid; grid-template-columns: 1.12fr 1fr; gap: clamp(30px, 6vw, 1
 h1 { font-size: clamp(64px, 6.5vw, 104px); letter-spacing: -.07em; line-height: 1.08; margin: 0; }
 h1 span { color: #ce561c; }
 .description { max-width: 27em; font-size: 17px; line-height: 1.9; color: #4e5b57; margin-top: 26px; }
-.release-note { max-width: 27em; border-left: 3px solid #ce561c; padding-left: 15px; margin-top: 30px; }
+.release-note { grid-column: 1 / -1; max-width: 56em; border-left: 3px solid #ce561c; padding-left: 15px; margin-top: 30px; }
 .release-note h2 { margin: 0; }
 .release-note p { font-size: 14px; line-height: 1.7; color: #4e5b57; margin: 5px 0 0; }
+.release-note summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.release-note summary:focus-visible { outline: 3px solid #c05012; outline-offset: 2px; }
+.release-note details + details { border-top: 1px solid #d0d4cb; }
 .downloads { border-top: 3px solid #233032; }
 h2 { font-size: 15px; letter-spacing: .05em; margin: 16px 0 0; }
 article { padding: 25px 0; border-bottom: 1px solid #cbd0c7; }

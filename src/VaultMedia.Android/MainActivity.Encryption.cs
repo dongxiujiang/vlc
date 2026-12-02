@@ -110,7 +110,7 @@ public sealed partial class MainActivity
         if (files.All(file => file.Size >= 0))
         {
             long bytes = files.Sum(file => MediaEncryptor.GetEncryptedLength(file.Size));
-            panel.AddView(Label($"预计生成 {bytes / 1073741824d:F2} GiB 密文。保留源文件时需预留这部分空间。", 13));
+            panel.AddView(Label($"预计生成 {Android.Text.Format.Formatter.FormatFileSize(this, bytes)} 密文。", 13));
         }
         if (files.Length > 1)
         {
@@ -126,13 +126,14 @@ public sealed partial class MainActivity
             picker.ItemSelected += (_, e) => workers = e.Position;
             panel.AddView(picker);
         }
-        var remove = new CheckBox(this) { Text = "加密成功后删除源文件", Checked = deleteOriginal };
+        var scroll = new ScrollView(this); scroll.AddView(panel);
+        var remove = new CheckBox(this) { Text = "逐个校验成功后删除对应源文件", Checked = deleteOriginal };
         panel.AddView(remove);
         if (!usePassword && ActiveBinding is { } binding)
         {
             var manual = Button("改用文件密码", () => { });
             panel.AddView(manual);
-            var biometricDialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
+            var biometricDialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(scroll)!
                 .SetNegativeButton("取消", (_, _) => { })!
                 .SetNeutralButton("更改目录", (_, _) => { _passwordOutput = false; ChooseOutput(files, remove.Checked, workers); })!
                 .SetPositiveButton("指纹确认加密", async (_, _) =>
@@ -149,7 +150,9 @@ public sealed partial class MainActivity
         }
         var password = new EditText(this) { Hint = "设置文件密码（至少 8 个字符）", InputType = InputTypes.ClassText | InputTypes.TextVariationPassword, ImportantForAutofill = Android.Views.ImportantForAutofill.NoExcludeDescendants };
         password.SetSingleLine(true); password.Text = new string(_draftPassword); Array.Clear(_draftPassword); _draftPassword = []; panel.AddView(password);
-        var dialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(panel)!
+        var repeat = new EditText(this) { Hint = "再次输入密码以确认删除源文件", InputType = password.InputType, ImportantForAutofill = password.ImportantForAutofill };
+        repeat.SetSingleLine(true); panel.AddView(repeat);
+        var dialog = new AlertDialog.Builder(this)!.SetTitle("加密文件")!.SetView(scroll)!
             .SetNegativeButton("取消", (_, _) => { })!
             .SetNeutralButton("更改目录", (_, _) =>
             {
@@ -164,8 +167,18 @@ public sealed partial class MainActivity
             })!.CreateSecure();
         dialog.Show();
         var confirm = dialog.GetButton((int)DialogButtonType.Positive)!;
-        confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
-        password.TextChanged += (_, _) => confirm.Enabled = (password.Text?.Length ?? 0) >= 8;
+        void CheckPassword()
+        {
+            repeat.Visibility = remove.Checked ? ViewStates.Visible : ViewStates.Gone;
+            bool mismatch = remove.Checked && !string.Equals(password.Text, repeat.Text, StringComparison.Ordinal);
+            repeat.Error = mismatch && !string.IsNullOrEmpty(repeat.Text) ? "两次密码不一致" : null;
+            confirm.Enabled = (password.Text?.Length ?? 0) >= 8 && !mismatch;
+        }
+        password.TextChanged += (_, _) => CheckPassword();
+        repeat.TextChanged += (_, _) => CheckPassword();
+        remove.CheckedChange += (_, _) => CheckPassword();
+        dialog.DismissEvent += (_, _) => { password.Text = ""; repeat.Text = ""; };
+        CheckPassword();
     }
 
     private async Task EncryptConfirmed(MediaSource[] files, Uri? output, char[] secret, bool deleteOriginal, int workers)

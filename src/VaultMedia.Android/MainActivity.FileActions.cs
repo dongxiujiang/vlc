@@ -14,7 +14,7 @@ public sealed partial class MainActivity
     {
         if (_operation is not null) return;
         var saved = _preferences.EncryptionOutputFolder;
-        string location = saved is null ? "各源文件所在目录" : DocumentsContract.GetTreeDocumentId(Uri.Parse(saved)) ?? saved;
+        string location = _vaultMode && !_authenticated && saved is not null ? "已设置独立目录" : saved is null ? "各源文件所在目录" : DocumentsContract.GetTreeDocumentId(Uri.Parse(saved)) ?? saved;
         new AlertDialog.Builder(this)!.SetTitle("加密输出目录")!.SetMessage($"当前保存到：{location}")!
             .SetNegativeButton("取消", (_, _) => { })!
             .SetNeutralButton("使用源目录", (_, _) => SaveOutput(null))!

@@ -79,7 +79,7 @@ public sealed partial class MainActivity : Activity
         catch (Exception error) { Error(error); }
     }
 
-    private static readonly Color Accent = Color.Rgb(239, 121, 0), Ink = Color.Rgb(42, 44, 48), Muted = Color.Rgb(120, 125, 132);
+    private static readonly Color Accent = Color.Rgb(239, 121, 0), Ink = Color.Rgb(42, 44, 48), AccentText = Color.Rgb(145, 64, 26), Muted = Color.Rgb(98, 104, 111);
 
     private void BuildLayout()
     {
@@ -103,7 +103,7 @@ public sealed partial class MainActivity : Activity
         _appBar.AddView(Button("播放历史", ShowHistory));
         _openFile = Button("打开文件", () => Pick(PickMedia)); _appBar.AddView(_openFile);
         _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
-        root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(68)));
+        root.AddView(_appBar, new LinearLayout.LayoutParams(-1, Dp(60)));
 
         _passwordRow = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal, Visibility = ViewStates.Gone };
         _passwordRow.SetPadding(Dp(16), Dp(4), Dp(16), Dp(10));
@@ -124,7 +124,7 @@ public sealed partial class MainActivity : Activity
         search.TextChanged += (_, _) => { _query = search.Text ?? ""; _adapter.SetQuery(_query); };
         searchRow.AddView(search, new LinearLayout.LayoutParams(0, Dp(48), 1)); library.AddView(searchRow);
         var section = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; section.SetPadding(Dp(18), Dp(4), Dp(18), Dp(10)); section.SetGravity(GravityFlags.CenterVertical);
-        var sectionLabel = _folderLabel = Label("", 13, Accent);
+        var sectionLabel = _folderLabel = Label("", 13, AccentText);
         sectionLabel.SetSingleLine(true); sectionLabel.Ellipsize = TextUtils.TruncateAt.Middle; sectionLabel.SetTypeface(null, TypefaceStyle.Bold); section.AddView(sectionLabel, new LinearLayout.LayoutParams(0, Dp(28), 1));
         _folderOptions = Button("更改", DirectoryOptions); section.AddView(_folderOptions);
         _allFiles = Button("全选", ToggleAll);
@@ -140,7 +140,7 @@ public sealed partial class MainActivity : Activity
         var emptyIcon = new ImageView(this); emptyIcon.SetImageDrawable(new PlayerIcon(PlayerSymbol.Folder, Color.Rgb(201, 205, 210), Dp(56))); empty.AddView(emptyIcon, new LinearLayout.LayoutParams(Dp(60), Dp(60)));
         _emptyTitle = Label("", 19); _emptyTitle.Gravity = GravityFlags.Center; _emptyTitle.SetPadding(0, Dp(20), 0, Dp(8)); empty.AddView(_emptyTitle);
         _emptyDetail = Label("", 13, Muted); _emptyDetail.Gravity = GravityFlags.Center; _emptyDetail.SetPadding(0, 0, 0, Dp(16)); empty.AddView(_emptyDetail);
-        _emptyPick = Button("选择目录", DirectoryOptions, true);
+        _emptyPick = Button("选择目录", EmptyLibraryAction, true);
         empty.AddView(_emptyPick); _emptyState = empty; listArea.AddView(empty, new FrameLayout.LayoutParams(-1, -1));
         library.AddView(listArea, new LinearLayout.LayoutParams(-1, 0, 1)); _libraryPane.AddView(library, new FrameLayout.LayoutParams(-1, -1));
         body.AddView(_playerPane, new FrameLayout.LayoutParams(-1, -1));
@@ -168,7 +168,7 @@ public sealed partial class MainActivity : Activity
     {
         if (_operation is not null) return;
         if (!source.IsEncrypted) { StartSelection([source]); return; }
-        _exportSource = source;
+        _exportSource = _encryptedFiles.GetValueOrDefault(source.Id) ?? source;
         var export = new Intent(Intent.ActionCreateDocument); export.AddCategory(Intent.CategoryOpenable); export.SetType("application/octet-stream"); export.PutExtra(Intent.ExtraTitle, _encryptedFiles.GetValueOrDefault(source.Id)?.DisplayName ?? source.DisplayName); export.AddFlags(ActivityFlags.GrantWriteUriPermission); StartActivityForResult(export, ExportCiphertext);
     }
     private void RefreshLibrary()
@@ -178,7 +178,7 @@ public sealed partial class MainActivity : Activity
         _allFiles.Visibility = _selecting && eligible.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
         _allFiles.Text = eligible.Length > 0 && eligible.All(s => _selected.Contains(s.Id)) ? "取消全选" : "全选";
         _randomNames.Visibility = !_selecting && _scannedTree is not null && _adapter.Items.Any(s => s.IsEncrypted) ? ViewStates.Visible : ViewStates.Gone;
-        _emptyState.Visibility = _adapter.Items.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
+        _emptyState.Visibility = _adapter.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
         UpdateModeUi();
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
@@ -216,7 +216,6 @@ public sealed partial class MainActivity : Activity
     }
     private void UpdateTrackButtons()
     {
-        if (_mainAction is not null && !_vaultMode) _mainAction.Text = _selecting ? $"加密所选 ({_selected.Count})" : "多选加密";
         var index = _adapter.IndexOf(_currentSource?.Id);
         _previous.Enabled = index > 0;
         _next.Enabled = index >= 0 && index + 1 < _adapter.Count;
@@ -257,19 +256,19 @@ public sealed partial class MainActivity : Activity
     {
         var button = new Button(this) { Text = label, TextSize = 13 }; button.SetAllCaps(false);
         button.SetPadding(Dp(16), 0, Dp(16), 0); button.SetMinWidth(0); button.SetMinimumWidth(0); button.SetMinimumHeight(Dp(48));
-        button.SetTextColor(primary ? Color.White : Ink); button.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Rgb(255, 219, 182)), Surface(primary ? Accent : Color.Transparent), null);
+        button.SetTextColor(Ink); button.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Rgb(255, 219, 182)), Surface(primary ? Accent : Color.Transparent), null);
         button.Click += (_, _) => action(); return button;
     }
     private ImageButton IconButton(PlayerSymbol symbol, string label, Action action, bool primary = false)
     {
         var button = new ImageButton(this) { ContentDescription = label }; button.SetPadding(Dp(13), Dp(13), Dp(13), Dp(13));
-        button.SetImageDrawable(new PlayerIcon(symbol, primary ? Color.White : Ink, Dp(22)));
+        button.SetImageDrawable(new PlayerIcon(symbol, Ink, Dp(22)));
         button.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Rgb(255, 219, 182)), Surface(primary ? Accent : Color.Transparent, primary ? 24 : 5), null);
         button.LayoutParameters = new LinearLayout.LayoutParams(Dp(48), Dp(48)); button.Click += (_, _) => action(); return button;
     }
     private Button NavigationButton(string text, PlayerSymbol symbol, Action action, bool selected = false)
     {
-        var button = Button(text, action); button.TextSize = 11; button.SetTextColor(selected ? Accent : Muted);
+        var button = Button(text, action); button.TextSize = 12; button.SetTextColor(selected ? AccentText : Muted);
         var icon = new PlayerIcon(symbol, selected ? Accent : Muted, Dp(22)); icon.SetBounds(0, 0, Dp(22), Dp(22)); button.SetCompoundDrawables(null, icon, null, null); button.CompoundDrawablePadding = Dp(4); button.SetPadding(0, Dp(9), 0, Dp(5)); return button;
     }
     private TextView Label(string text, int size, Color? color = null)
@@ -300,6 +299,7 @@ public sealed partial class MainActivity : Activity
     protected override async void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == ExportCiphertext && resultCode != Result.Ok) _exportSource = null;
         if (requestCode == PickOutput && resultCode != Result.Ok) { _choosingOutput = []; Array.Clear(_draftPassword); _draftPassword = []; return; }
         if (resultCode != Result.Ok || data is null || _operation is not null) return;
         try
@@ -400,13 +400,17 @@ public sealed partial class MainActivity : Activity
     private async Task Export(Uri output)
     {
         var source = _exportSource; _exportSource = null; if (source is null) return;
-        if (source.Id == output.ToString()) throw new IOException("请选择不同的导出位置。");
+        var inputUri = Uri.Parse(source.Id)!;
+        if (inputUri.Equals(output) || (inputUri.Authority == output.Authority &&
+            Android.Provider.DocumentsContract.IsDocumentUri(this, inputUri) && Android.Provider.DocumentsContract.IsDocumentUri(this, output) &&
+            Android.Provider.DocumentsContract.GetDocumentId(inputUri) == Android.Provider.DocumentsContract.GetDocumentId(output)))
+            throw new IOException("导出位置与原文件相同。请选择其他文件名或文件夹。");
         using var op = new CancellationTokenSource(); _operation = op;
         try
         {
             _status.Text = "正在导出密文，不进行解密…";
             using var input = source.Open();
-            using var destination = ContentResolver!.OpenOutputStream(output, "w") ?? throw new IOException("无法写入导出位置。");
+            using var destination = ContentResolver!.OpenOutputStream(output, "wt") ?? throw new IOException("无法写入导出位置。");
             await input.CopyToAsync(destination, 1024 * 1024, op.Token); await destination.FlushAsync(op.Token);
             if (!_destroyed) _status.Text = "密文已导出，可复制到 Windows 用相同密码播放。";
         }
@@ -475,7 +479,11 @@ public sealed partial class MainActivity : Activity
         try
         {
             var preview = await service.GetAsync(source, secret, token);
-            if (_destroyed || token.IsCancellationRequested || holder.SourceId != source.Id) return;
+            if (_destroyed || token.IsCancellationRequested || holder.SourceId != source.Id)
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(preview.Pixels);
+                return;
+            }
             holder.PreviewReady = true;
             holder.Detail.Text = $"{Format(preview.DurationMs)} · {(preview.Kind == "audio" ? "音频" : "视频")} · {source.Size / 1048576.0:F1} MiB";
             if (preview.Pixels.Length > 0)
