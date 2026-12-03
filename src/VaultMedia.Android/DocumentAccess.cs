@@ -40,16 +40,31 @@ internal sealed class DocumentAccess(ContentResolver resolver)
             Path.GetExtension(name).ToLowerInvariant() is not (".mp4" or ".m4v" or ".mkv" or ".mov" or ".avi" or ".webm" or ".mp3" or ".m4a" or ".flac" or ".wav" or ".aac" or ".ogg")) return null;
         return new(uri.ToString()!, name, size, () => OpenDocument(uri, encrypted)) { IsEncrypted = encrypted };
     }
+    private Uri? DirectoryDocument(Uri tree)
+    {
+        var rootId = DocumentsContract.GetTreeDocumentId(tree);
+        if (string.IsNullOrEmpty(rootId)) return null;
+        var root = DocumentsContract.BuildDocumentUriUsingTree(tree, rootId)!;
+        using var info = resolver.Query(root, new[] { DocumentsContract.Document.ColumnMimeType }, null, null, null);
+        return info?.MoveToFirst() == true && info.GetString(0) == DocumentsContract.Document.MimeTypeDir ? root : null;
+    }
+
+    public Uri? PickerDirectory(string saved)
+    {
+        try
+        {
+            if (Uri.Parse(saved) is not { Scheme: "content" } tree || !DocumentsContract.IsTreeUri(tree)) return null;
+            return DirectoryDocument(tree);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException
+            or Java.IO.IOException or Java.Lang.RuntimeException) { return null; }
+    }
     public IEnumerable<MediaSource> ScanTree(Uri tree, bool recursive, CancellationToken token, bool? encrypted = null)
     {
         var pending = new Queue<string>(); var seen = new HashSet<string>();
         token.ThrowIfCancellationRequested();
-        var rootId = DocumentsContract.GetTreeDocumentId(tree)!;
-        var root = DocumentsContract.BuildDocumentUriUsingTree(tree, rootId)!;
-        using (var info = resolver.Query(root, new[] { DocumentsContract.Document.ColumnMimeType }, null, null, null))
-            if (info?.MoveToFirst() != true || info.GetString(0) != DocumentsContract.Document.MimeTypeDir)
-                throw new IOException("所选文件夹已删除或暂时无法访问。");
-        pending.Enqueue(rootId);
+        var root = DirectoryDocument(tree) ?? throw new IOException("所选文件夹已删除或暂时无法访问。");
+        pending.Enqueue(DocumentsContract.GetDocumentId(root)!);
         while (pending.Count > 0)
         {
             token.ThrowIfCancellationRequested(); var parent = pending.Dequeue(); if (!seen.Add(parent)) continue;

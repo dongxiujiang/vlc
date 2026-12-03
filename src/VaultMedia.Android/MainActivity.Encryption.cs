@@ -72,11 +72,7 @@ public sealed partial class MainActivity
     private void ChooseOutput(MediaSource[] files, bool deleteOriginal, int workers)
     {
         _choosingOutput = files; _deleteOutput = deleteOriginal; _outputWorkers = workers;
-        var intent = new Intent(Intent.ActionOpenDocumentTree);
-        intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
-        if (_preferences.LastFolder is { } folder)
-            intent.PutExtra(DocumentsContract.ExtraInitialUri, Uri.Parse(folder));
-        StartActivityForResult(intent, PickOutput);
+        _ = OpenFolderPicker(PickOutput, _preferences.EncryptionOutputFolder ?? _preferences.LastFolder);
     }
 
     private void ConfirmEncryption(MediaSource[] files, Uri? output = null, bool deleteOriginal = true, int workers = 0)

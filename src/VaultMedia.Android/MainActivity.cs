@@ -135,7 +135,7 @@ public sealed partial class MainActivity : Activity
         _appBar = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal }; _appBar.SetGravity(GravityFlags.CenterVertical); _appBar.SetPadding(Dp(18), 0, Dp(6), 0);
         var brand = new ImageView(this); brand.SetImageDrawable(new PlayerIcon(PlayerSymbol.Play, Accent, Dp(24))); _appBar.AddView(brand, new LinearLayout.LayoutParams(Dp(25), Dp(25)));
         var titles = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical }; titles.SetPadding(Dp(12), 0, 0, 0);
-        var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label("VaultMedia", 11, Muted));
+        var heading = Label("媒体库", 21); heading.SetTypeface(null, TypefaceStyle.Bold); titles.AddView(heading); titles.AddView(Label($"VaultMedia · {PackageManager!.GetPackageInfo(PackageName!, 0)!.VersionName}", 11, Muted));
         _appBar.AddView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
         _openFile = Button("打开文件", () => Pick(PickMedia)); _appBar.AddView(_openFile);
         _appBar.AddView(IconButton(PlayerSymbol.Lock, "指纹与文件密码", () => FingerprintOptions(false)));
@@ -310,19 +310,53 @@ public sealed partial class MainActivity : Activity
     { var view = new TextView(this) { Text = text, TextSize = size, Gravity = GravityFlags.CenterVertical }; view.SetTextColor(color ?? Ink); return view; }
     private int Dp(int n) => (int)(n * Resources!.DisplayMetrics!.Density);
 
+    private async Task OpenFolderPicker(int request, string? saved)
+    {
+        if (_operation is not null || _destroyed || _away) return;
+        int visit = _visit;
+        using var op = new CancellationTokenSource(); _operation = op;
+        try
+        {
+            var current = saved is null ? null : await Task.Run(() => _documents.PickerDirectory(saved), op.Token);
+            if (_destroyed || _away || op.IsCancellationRequested || visit != _visit) return;
+            var intent = new Intent(Intent.ActionOpenDocumentTree);
+            if (current is not null)
+                intent.PutExtra(Android.Provider.DocumentsContract.ExtraInitialUri, current);
+            else if (OperatingSystem.IsAndroidVersionAtLeast(29) &&
+                GetSystemService(StorageService) is Android.OS.Storage.StorageManager manager &&
+                manager.PrimaryStorageVolume.CreateOpenDocumentTreeIntent() is { } volumeIntent)
+                intent = volumeIntent;
+            else
+                intent.PutExtra(Android.Provider.DocumentsContract.ExtraInitialUri,
+                    Android.Provider.DocumentsContract.BuildDocumentUri("com.android.externalstorage.documents", "primary:"));
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission | ActivityFlags.GrantPersistableUriPermission);
+            StartActivityForResult(intent, request);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (!_destroyed && !_away) Error(error); }
+        finally { _operation = null; }
+    }
+
     private void Pick(int request)
     {
         if (_operation is not null) return;
-        bool directory = request is PickTree or PickDefaultOutput or PickVaultTree;
-        var intent = new Intent(directory ? Intent.ActionOpenDocumentTree : Intent.ActionOpenDocument);
+        if (request is PickTree or PickDefaultOutput or PickVaultTree)
+        {
+            string? saved = request switch
+            {
+                PickTree => _preferences.LastFolder,
+                PickDefaultOutput => _preferences.EncryptionOutputFolder,
+                _ => VaultTree
+            };
+            _ = OpenFolderPicker(request, saved);
+            return;
+        }
+        var intent = new Intent(Intent.ActionOpenDocument);
         intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantPersistableUriPermission);
         intent.AddFlags(ActivityFlags.GrantWriteUriPermission);
-        if ((directory || request is PickProof or PickInspect) && (request == PickTree ? _preferences.LastFolder : VaultTree) is { } initial)
+        if (request is (PickProof or PickInspect) && VaultTree is { } initial)
             intent.PutExtra(Android.Provider.DocumentsContract.ExtraInitialUri, Uri.Parse(initial));
-        if (!directory)
-        {
-            intent.AddCategory(Intent.CategoryOpenable); intent.SetType("*/*"); intent.PutExtra(Intent.ExtraAllowMultiple, request != PickProof);
-        }
+        intent.AddCategory(Intent.CategoryOpenable); intent.SetType("*/*"); intent.PutExtra(Intent.ExtraAllowMultiple, request != PickProof);
         if (request is (PickProof or PickInspect) && new Intent(Intent.ActionOpenDocumentTree).ResolveActivity(PackageManager!) is { } picker)
         {
             // Use the document provider UI that granted the folder, preserving the document ID on OEM pickers.

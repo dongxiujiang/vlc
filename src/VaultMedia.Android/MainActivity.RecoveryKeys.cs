@@ -28,11 +28,8 @@ public sealed partial class MainActivity
         new AlertDialog.Builder(this)!.SetTitle("选择恢复密钥保存位置")!.SetMessage(KeyNotice)!
             .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("选择文件夹", (_, _) =>
             {
-                var intent = new Intent(Intent.ActionOpenDocumentTree);
-                intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission | ActivityFlags.GrantPersistableUriPermission);
-                if (KeyFolder is { } old) intent.PutExtra(DocumentsContract.ExtraInitialUri, Uri.Parse(old));
                 _afterKeyFolder = next;
-                StartActivityForResult(intent, PickKeyFolder);
+                _ = OpenFolderPicker(PickKeyFolder, KeyFolder);
             })!.ShowSecure();
     }
 
