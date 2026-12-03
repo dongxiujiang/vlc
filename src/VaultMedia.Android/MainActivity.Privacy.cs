@@ -8,7 +8,7 @@ namespace VaultMedia.AndroidClient;
 public sealed partial class MainActivity
 {
     private View? _privacyCurtain;
-    private readonly HashSet<AlertDialog> _dialogs = [];
+    private readonly HashSet<AlertDialog> _dialogs = new(ReferenceEqualityComparer.Instance);
     private bool _resumed, _away, _lockingVault, _promptOnReturn;
     private int _visit;
     private float? _navigationStartY;
@@ -55,10 +55,11 @@ public sealed partial class MainActivity
         // Let the dialog install its layout and request window features before accessing DecorView.
         dialog.ShowEvent += (_, _) =>
         {
-            if (_destroyed || !dialog.IsShowing) return;
+            if (_destroyed || !_dialogs.Contains(dialog) || !dialog.IsShowing) return;
             var decor = dialog.Window!.DecorView;
             decor.ViewTreeObserver!.WindowFocusChange += (_, e) =>
             {
+                if (_destroyed || !_dialogs.Contains(dialog)) return;
                 if (decor.FindViewById(Android.Resource.Id.Content) is { } content)
                     content.Visibility = e.HasFocus ? ViewStates.Visible : ViewStates.Invisible;
                 if (e.HasFocus) return;

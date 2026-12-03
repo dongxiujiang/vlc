@@ -5,8 +5,8 @@
     <OutputType>Exe</OutputType>
     <ApplicationId>com.vaultmedia.player</ApplicationId>
     <ApplicationTitle>VaultMedia</ApplicationTitle>
-    <ApplicationVersion>29</ApplicationVersion>
-    <ApplicationDisplayVersion>0.3.25</ApplicationDisplayVersion>
+    <ApplicationVersion>30</ApplicationVersion>
+    <ApplicationDisplayVersion>0.3.26</ApplicationDisplayVersion>
     <RootNamespace>VaultMedia.AndroidClient</RootNamespace>
     <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
     <AndroidPackageFormats>apk</AndroidPackageFormats>

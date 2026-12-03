@@ -86,28 +86,54 @@ internal sealed class FolderBiometrics(Activity activity, string scope)
 
     private async Task<Cipher> Authorize(Cipher cipher, CancellationToken token)
     {
-        var done = new TaskCompletionSource<Cipher>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var signal = new CancellationSignal();
-        using var registration = token.Register(() => { signal.Cancel(); done.TrySetCanceled(token); });
+        token.ThrowIfCancellationRequested();
         var manager = activity.GetSystemService(Context.FingerprintService) as FingerprintManager;
         if (manager?.HasEnrolledFingerprints != true) throw new IOException("请先在系统设置中录入指纹。");
-        using var dialog = new AlertDialog.Builder(activity)!.SetTitle("验证指纹")!.SetMessage("请触摸手机的指纹传感器。")!
-            .SetNegativeButton("取消", (_, _) => { signal.Cancel(); done.TrySetCanceled(); })!.CreateSecure();
-        dialog.SetCancelable(false); dialog.Show();
-        using var crypto = new FingerprintManager.CryptoObject(cipher);
+
+        var done = new TaskCompletionSource<Cipher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var signal = new CancellationSignal();
+        void Cancel()
+        {
+            if (done.TrySetCanceled(token)) signal.Cancel();
+        }
+        using var registration = token.Register(Cancel);
+        // Show, focus and dismiss notifications may still be queued after Dismiss returns.
+        // Keep the Java dialog peer available to those callbacks.
+        var dialog = new AlertDialog.Builder(activity)!.SetTitle("验证指纹")!.SetMessage("请触摸手机的指纹传感器。")!
+            .SetNegativeButton("取消", (_, _) => Cancel())!.CreateSecure();
+        dialog.SetCancelable(false);
         var callback = new LegacyResult(done);
-        try { manager.Authenticate(crypto, signal, 0, callback, null); return await done.Task; }
-        finally { dialog.Dismiss(); }
+        using var crypto = new FingerprintManager.CryptoObject(cipher);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            dialog.Show();
+            manager.Authenticate(crypto, signal, 0, callback, null);
+            return await done.Task;
+        }
+        finally
+        {
+            done.TrySetCanceled(token);
+            if (!activity.IsDestroyed && dialog.IsShowing) dialog.Dismiss();
+        }
     }
     private sealed class LegacyResult(TaskCompletionSource<Cipher> done) : FingerprintManager.AuthenticationCallback
     {
         public override void OnAuthenticationSucceeded(FingerprintManager.AuthenticationResult? result)
         {
-            if (result?.CryptoObject?.Cipher is { } cipher) done.TrySetResult(cipher);
-            else done.TrySetException(new IOException("系统未授权解密。"));
+            if (done.Task.IsCompleted) return;
+            try
+            {
+                if (result?.CryptoObject?.Cipher is { } cipher) done.TrySetResult(cipher);
+                else done.TrySetException(new IOException("系统未授权解密。"));
+            }
+            catch (Exception error) { done.TrySetException(error); }
         }
+
         public override void OnAuthenticationError(FingerprintState errorCode, Java.Lang.ICharSequence? errString)
-            => done.TrySetException(new IOException(errString?.ToString() ?? "指纹验证未完成。"));
+        {
+            if (!done.Task.IsCompleted) done.TrySetException(new IOException($"指纹验证未完成（{errorCode}）。"));
+        }
     }
 }
 #pragma warning restore CA1422
