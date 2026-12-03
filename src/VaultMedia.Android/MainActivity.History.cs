@@ -110,14 +110,34 @@ public sealed partial class MainActivity
         PersistHistory();
     }
 
-    private void ShowHistory()
+    private async void ShowHistory()
     {
         if (_operation is not null) return;
         SavePosition();
+        var candidates = _history.Where(h => _vaultMode
+            ? _authenticated && h.Encrypted && _adapter.Items.Any(f => f.Id == h.Id) : !h.Encrypted).ToArray();
+        int visit = _visit;
+        HistoryFile[] entries;
+        using (var op = new CancellationTokenSource())
+        {
+            _operation = op;
+            try
+            {
+                entries = await Task.Run(() => candidates.Where(h =>
+                {
+                    op.Token.ThrowIfCancellationRequested();
+                    return _documents.CanReadFile(h.Id);
+                }).ToArray(), op.Token);
+                op.Token.ThrowIfCancellationRequested();
+                if (_away || _destroyed || visit != _visit) return;
+            }
+            catch (System.OperationCanceledException) { return; }
+            catch (Exception error) { if (!_away && !_destroyed) Error(error); return; }
+            finally { _operation = null; }
+        }
         var dialog = new AlertDialog.Builder(this)!.SetTitle("播放历史")!.SetNegativeButton("关闭", (_, _) => { })!;
-        var entries = _history.Where(h => _vaultMode ? _authenticated && h.Encrypted && _adapter.Items.Any(f => f.Id == h.Id) : !h.Encrypted).ToArray();
         if (_historyError is not null) dialog.SetMessage("无法读取本机播放历史：" + _historyError);
-        else if (entries.Length == 0) dialog.SetMessage("播放过的媒体会出现在这里。");
+        else if (entries.Length == 0) dialog.SetMessage("没有可访问的播放记录。");
         else
         {
             var labels = entries.Select(h =>
@@ -127,11 +147,15 @@ public sealed partial class MainActivity
                 return title + "\n" + (at < 0 ? "已播完 · 从头播放" : at == 0 ? "从头播放" : $"从 {Format(at)} 继续");
             }).ToArray();
             dialog.SetItems(labels, async (_, e) => await OpenHistory(entries[e.Which]));
+        }
+        if (_historyError is null && candidates.Length > 0)
+        {
             dialog.SetNeutralButton("清空历史", (_, _) => new AlertDialog.Builder(this)!.SetTitle("清空播放历史和续播位置？")!
                 .SetNegativeButton("取消", (_, _) => { })!.SetPositiveButton("清空", (_, _) =>
                 {
+                    var grants = _history.Select(h => h.Grant).Distinct().ToArray();
                     _historyKey = null; _history.Clear(); _positions.Edit()!.Clear()!.Apply(); PersistHistory();
-                    foreach (var grant in entries.Select(h => h.Grant).Distinct()) ReleaseUnusedFolder(grant);
+                    foreach (var grant in grants) ReleaseUnusedFolder(grant);
                 })!.ShowSecure());
         }
         dialog.ShowSecure();

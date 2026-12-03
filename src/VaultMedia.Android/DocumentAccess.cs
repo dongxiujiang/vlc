@@ -14,6 +14,23 @@ internal sealed class DocumentAccess(ContentResolver resolver)
         var (name, size) = Describe(uri);
         return Source(uri, name, size, resolver.GetType(uri)) ?? throw new IOException($"不支持此文件：{name}。请选择音视频或 .dx 文件。");
     }
+    // An index may still have a row after external deletion. Open and close the current
+    // source without decoding or reading the video payload.
+    public bool CanReadFile(string id)
+    {
+        try
+        {
+            if (Uri.Parse(id) is { Scheme: "content" } uri)
+            {
+                using var descriptor = resolver.OpenAssetFileDescriptor(uri, "r");
+                return descriptor is not null;
+            }
+            using var stream = File.OpenRead(id);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException
+            or Java.IO.IOException or Java.Lang.RuntimeException) { return false; }
+    }
     private MediaSource? Source(Uri uri, string name, long size, string? mime)
     {
         if (name.EndsWith(".vmedia", StringComparison.OrdinalIgnoreCase)) return null;
@@ -26,7 +43,13 @@ internal sealed class DocumentAccess(ContentResolver resolver)
     public IEnumerable<MediaSource> ScanTree(Uri tree, bool recursive, CancellationToken token, bool? encrypted = null)
     {
         var pending = new Queue<string>(); var seen = new HashSet<string>();
-        pending.Enqueue(DocumentsContract.GetTreeDocumentId(tree)!);
+        token.ThrowIfCancellationRequested();
+        var rootId = DocumentsContract.GetTreeDocumentId(tree)!;
+        var root = DocumentsContract.BuildDocumentUriUsingTree(tree, rootId)!;
+        using (var info = resolver.Query(root, new[] { DocumentsContract.Document.ColumnMimeType }, null, null, null))
+            if (info?.MoveToFirst() != true || info.GetString(0) != DocumentsContract.Document.MimeTypeDir)
+                throw new IOException("所选文件夹已删除或暂时无法访问。");
+        pending.Enqueue(rootId);
         while (pending.Count > 0)
         {
             token.ThrowIfCancellationRequested(); var parent = pending.Dequeue(); if (!seen.Add(parent)) continue;

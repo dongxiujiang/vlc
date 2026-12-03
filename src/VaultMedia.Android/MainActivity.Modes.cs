@@ -47,8 +47,7 @@ public sealed partial class MainActivity
         _folderLabel.ContentDescription = _folderLabel.Text;
         _mainAction.Text = _vaultMode ? (folder is null ? "选择目录" : _authenticated ? "重新锁定" : "解锁") : _selecting ? $"加密 ({_selected.Count})" : NeedsSourceFolder ? "选择目录" : "多选加密";
         if (_search.Parent is View searchRow) searchRow.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
-        _list.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
-        _libraryCount.Visibility = _vaultMode && !_authenticated ? ViewStates.Gone : ViewStates.Visible;
+        _list.Visibility = _libraryCount.Visibility = _checkLibraryOnReturn || (_vaultMode && !_authenticated) ? ViewStates.Gone : ViewStates.Visible;
         bool filtered = _adapter.Items.Count > 0 && _adapter.Count == 0;
         _emptyTitle.Text = filtered ? "没有匹配的文件" : folder is null ? "先选择文件夹" :
             _vaultMode ? (_authenticated ? "没有可预览的文件" : "密文目录已锁定") : "目录中没有可加密的媒体";
@@ -91,7 +90,12 @@ public sealed partial class MainActivity
 
     private async Task ChangeMode(bool vault, string? temporary = null, bool force = false, bool prompt = true)
     {
-        if (_operation is not null || (!force && _vaultMode == vault)) return;
+        if (_operation is not null) return;
+        if (!force && _vaultMode == vault)
+        {
+            if (!vault || _authenticated) await CheckCurrentLibrary();
+            return;
+        }
         using (var op = new CancellationTokenSource())
         {
             _operation = op;

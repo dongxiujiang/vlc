@@ -215,7 +215,7 @@ public sealed partial class MainActivity : Activity
         _randomNames.Visibility = !_selecting && _scannedTree is not null && _adapter.Items.Any(s => s.IsEncrypted) ? ViewStates.Visible : ViewStates.Gone;
         _emptyState.Visibility = _adapter.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
         UpdateModeUi();
-        _failedButton.Visibility = _vaultMode && _authenticated && _failedFiles.Count > 0 ? ViewStates.Visible : ViewStates.Gone;
+        _failedButton.Visibility = !_checkLibraryOnReturn && _vaultMode && _authenticated && _failedFiles.Count > 0 ? ViewStates.Visible : ViewStates.Gone;
         if (_failedButton.Visibility == ViewStates.Visible) _failedButton.Text = $"未解锁文件 ({_failedFiles.Count}) · 查看与清理";
         if (_adapter.Items.Count > 0 && _adapter.Count == 0) _libraryCount.Text = "没有匹配项";
         UpdateTrackButtons();
@@ -410,16 +410,64 @@ public sealed partial class MainActivity : Activity
 
     }
 
+    private bool _checkLibraryOnReturn;
+
+    private async Task CheckCurrentLibrary()
+    {
+        if (_operation is not null || !_layoutReady || _away || _destroyed || _lockingVault) return;
+        if (_vaultMode && !_authenticated) { _checkLibraryOnReturn = false; return; }
+        _checkLibraryOnReturn = true;
+        RefreshLibrary();
+        using var op = new CancellationTokenSource(); _operation = op;
+        int visit = _visit;
+        try
+        {
+            var files = _vaultMode ? _encryptedFiles.Values.ToArray() : _adapter.Items.ToArray();
+            var absent = await Task.Run(() =>
+            {
+                var ids = new HashSet<string>();
+                foreach (var file in files)
+                {
+                    op.Token.ThrowIfCancellationRequested();
+                    if (!_documents.CanReadFile(file.Id)) ids.Add(file.Id);
+                }
+                return ids;
+            }, op.Token);
+            op.Token.ThrowIfCancellationRequested();
+            if (_destroyed || _away || visit != _visit || absent.Count == 0) return;
+            CancelPreviews();
+            if (_currentSource is { } current && absent.Contains(current.Id)) await Stop();
+            if (_destroyed || _away || visit != _visit) return;
+            _adapter.Items.RemoveAll(f => absent.Contains(f.Id));
+            _selected.ExceptWith(absent);
+            _failedFiles.RemoveAll(f => absent.Contains(f.File.Id));
+            foreach (var id in absent) _encryptedFiles.Remove(id);
+            _adapter.NotifyDataSetChanged();
+            _status.Text = "列表已刷新，已隐藏删除或暂时无法访问的文件。";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (!_destroyed && !_away) Error(error); }
+        finally
+        {
+            if (visit == _visit) _checkLibraryOnReturn = false;
+            _operation = null;
+            if (!_destroyed) RefreshLibrary();
+        }
+    }
+
     private async Task ScanFolder(Uri tree, bool remember)
     {
         using var op = new CancellationTokenSource(); _operation = op;
         CancelPreviews(); _progress.Visibility = ViewStates.Visible;
+        if (_selecting) EndSelection();
+        _scannedTree = null; _adapter.Items.Clear(); _encryptedFiles.Clear();
+        _adapter.NotifyDataSetChanged();
         try
         {
             var sources = await Task.Run(() => _documents.ScanTree(tree, true, op.Token, encrypted: false)
                 .OrderBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.Id, StringComparer.Ordinal).ToList(), op.Token);
+            op.Token.ThrowIfCancellationRequested();
             if (_destroyed) return;
-            if (_selecting) EndSelection();
             if (remember)
             {
                 var oldFolder = _preferences.LastFolder;
@@ -428,7 +476,6 @@ public sealed partial class MainActivity : Activity
                 ReleaseUnusedFolder(oldFolder);
             }
             _scannedTree = tree;
-            _adapter.Items.Clear(); _encryptedFiles.Clear();
             Add(sources);
             _status.Text = "点按预览，长按多选。";
         }
@@ -625,6 +672,8 @@ public sealed partial class MainActivity : Activity
     private void Tick()
     {
         if (_destroyed) return;
+        if (_checkLibraryOnReturn && _resumed && HasWindowFocus && _dialogs.Count == 0)
+            _ = CheckCurrentLibrary();
         _cancelTask.Visibility = _operation is null ? ViewStates.Gone : ViewStates.Visible;
         if (_playback is not null)
         {
@@ -699,6 +748,8 @@ public sealed partial class MainActivity : Activity
         _resumed = false;
         if (_layoutReady)
         {
+            _checkLibraryOnReturn = true;
+            RefreshLibrary();
             LeavePrivateScreen(); SavePosition(); CancelScrub();
             if (_playback?.Player.IsPlaying == true) _playback.Player.SetPause(true);
         }
