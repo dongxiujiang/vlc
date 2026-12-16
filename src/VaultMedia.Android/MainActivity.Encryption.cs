@@ -261,6 +261,7 @@ public sealed partial class MainActivity
                 if (completedTree is not null)
                 {
                     _recentVault = completedTree;
+                    RecordEncryptionFolder(completedTree);
                     try { await Task.Run(() => RememberProof(completedTree, secret)); }
                     catch (Exception) { _status.Text = "密文已保存。首次查看时请选择其中一份 .dx 验证。"; }
                     _recentButton.Visibility = ViewStates.Visible;
@@ -282,9 +283,10 @@ public sealed partial class MainActivity
             var options = new ParallelOptions { MaxDegreeOfParallelism = DeviceWorkerLimit, CancellationToken = token };
             Parallel.For(0, files.Length, options, i =>
             {
+                string? fingerprint;
                 try
                 {
-                    failed[i] = CipherCheck.Inspect(files[i], secret, verifyContent, token);
+                    failed[i] = CipherCheck.Inspect(files[i], secret, out fingerprint, verifyContent, _keyCache, token);
                     if (failed[i] is not null) return;
                 }
                 catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException
@@ -295,7 +297,7 @@ public sealed partial class MainActivity
                 }
                 try
                 {
-                    if (_originalNames.Read(files[i].Fingerprint()) is string title)
+                    if (fingerprint is not null && _originalNames.Read(fingerprint) is string title)
                         files[i] = files[i] with { DisplayName = title };
                 }
                 catch (Exception e) when (e is IOException or Java.Security.GeneralSecurityException or UnauthorizedAccessException

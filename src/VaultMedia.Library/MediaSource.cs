@@ -9,7 +9,7 @@ public sealed record MediaSource(string Id, string DisplayName, long Size, Func<
     {
         var full = Path.GetFullPath(path); var info = new FileInfo(full);
         return new(full, info.Name, info.Length,
-            () => new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.RandomAccess));
+            () => new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.RandomAccess));
     }
     // File identity is bound to the authenticated, per-encryption-random header, not only the filename.
     public string Fingerprint()

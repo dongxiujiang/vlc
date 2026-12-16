@@ -25,15 +25,27 @@ public sealed partial class MainActivity
     {
         var previous = _preferences.EncryptionOutputFolder;
         var updated = _preferences with { EncryptionOutputFolder = uri, ChoseEncryptionDestination = true };
+        if (uri is not null) updated = updated.RememberEncryptionFolder(uri, StringComparison.Ordinal);
         updated.Save(SettingsPath); _preferences = updated;
         ReleaseUnusedFolder(previous);
         if (_vaultMode) _ = ChangeMode(true, null, force: true, prompt: false);
         _status.Text = uri is null ? "加密文件将保存到各源文件所在目录。" : "已保存加密输出目录。";
     }
 
+    private void RecordEncryptionFolder(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return;
+        var updated = _preferences.RememberEncryptionFolder(uri, StringComparison.Ordinal);
+        if (updated == _preferences) return;
+        updated.Save(SettingsPath);
+        _preferences = updated;
+    }
+
     private void ReleaseUnusedFolder(string? old)
     {
-        if (old is null || old == KeyFolder || old == _preferences.LastFolder || old == _preferences.EncryptionOutputFolder || _history.Any(h => h.Grant == old)) return;
+        if (old is null || old == KeyFolder || old == _preferences.LastFolder || old == _preferences.EncryptionOutputFolder
+            || _preferences.RecentEncryptionFolders.Contains(old, StringComparer.Ordinal)
+            || _history.Any(h => h.Grant == old)) return;
         try { ContentResolver!.ReleasePersistableUriPermission(Uri.Parse(old)!, ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission); }
         catch (Java.Lang.SecurityException) { }
     }

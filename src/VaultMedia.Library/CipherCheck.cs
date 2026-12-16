@@ -8,8 +8,13 @@ public sealed record CipherCheck(MediaSource File, string Reason, string? Header
     private const string DamagedContent = "内容校验失败";
 
     // Null means the current credential authenticated this header. An I/O error is never deletion evidence.
-    public static CipherCheck? Inspect(MediaSource file, ReadOnlySpan<char> password, bool verifyContent = false, CancellationToken token = default)
+    public static CipherCheck? Inspect(MediaSource file, ReadOnlySpan<char> password, bool verifyContent = false, CancellationToken token = default) =>
+        Inspect(file, password, out _, verifyContent, keyCache: null, token);
+
+    public static CipherCheck? Inspect(MediaSource file, ReadOnlySpan<char> password, out string? fingerprint,
+        bool verifyContent = false, MediaKeyCache? keyCache = null, CancellationToken token = default)
     {
+        fingerprint = null;
         using var stream = file.Open();
         long length = stream.Length;
         Span<byte> header = stackalloc byte[128];
@@ -17,12 +22,17 @@ public sealed record CipherCheck(MediaSource File, string Reason, string? Header
         string reason;
         try
         {
-            if (!verifyContent) { EncryptedMediaStream.AuthenticateHeader(stream, password); return null; }
-            using var decoded = new EncryptedMediaStream(stream, password, leaveOpen: true);
+            if (!verifyContent)
+            {
+                fingerprint = EncryptedMediaStream.AuthenticateHeader(stream, password, keyCache);
+                return null;
+            }
+            using var decoded = new EncryptedMediaStream(stream, password, leaveOpen: true, keyCache: keyCache);
             var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(256 * 1024);
             try
             {
                 do { token.ThrowIfCancellationRequested(); } while (decoded.Read(buffer) != 0);
+                fingerprint = Convert.ToHexString(SHA256.HashData(header[..used]));
                 return null;
             }
             catch (CryptographicException) { reason = DamagedContent; }

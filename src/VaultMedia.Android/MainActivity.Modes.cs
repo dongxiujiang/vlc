@@ -71,20 +71,49 @@ public sealed partial class MainActivity
     {
         if (_operation is not null) return;
         if (!_vaultMode) { Pick(PickTree); return; }
-        var options = new List<string> { "设置默认加密输出目录", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件", "手动选择 .dx 检查密钥" };
+        var options = new List<string> { "设置默认加密输出目录", "最近加密路径", "临时打开其他密文目录", "返回默认目录", "验证已有 .dx 文件", "手动选择 .dx 检查密钥" };
         if (_authenticated) options.Add("完整校验密文内容");
         if (_authenticated && _scannedTree is not null && _adapter.Items.Any(f => f.IsEncrypted)) options.Add("为已解锁文件更换密钥");
         new AlertDialog.Builder(this)!.SetTitle("密文目录")!
             .SetItems(options.ToArray(), async (_, e) =>
             {
                 if (e.Which == 0) OutputOptions();
-                else if (e.Which == 1) Pick(PickVaultTree);
-                else if (e.Which == 2) await ChangeMode(true, null, force: true);
+                else if (e.Which == 1) ShowRecentEncryptionFolders();
+                else if (e.Which == 2) Pick(PickVaultTree);
+                else if (e.Which == 3) await ChangeMode(true, null, force: true);
                 else if (VaultTree is null) Pick(PickVaultTree);
-                else if (e.Which == 3) Pick(PickProof);
-                else if (e.Which == 4) Pick(PickInspect);
-                else if (e.Which == 5) await CheckPayloads();
+                else if (e.Which == 4) Pick(PickProof);
+                else if (e.Which == 5) Pick(PickInspect);
+                else if (e.Which == 6) await CheckPayloads();
                 else ChooseFilesToRekey();
+            })!.SetNegativeButton("取消", (_, _) => { })!.ShowSecure();
+    }
+
+    private void ShowRecentEncryptionFolders()
+    {
+        if (_operation is not null) return;
+        var folders = _preferences.RecentEncryptionFolders ?? [];
+        if (folders.Length == 0)
+        {
+            _status.Text = "暂无已记录的加密路径。";
+            return;
+        }
+        bool hideNames = _vaultMode && !_authenticated;
+        var labels = folders.Select((uri, idx) =>
+        {
+            bool isDefault = string.Equals(uri, _preferences.EncryptionOutputFolder, StringComparison.Ordinal);
+            bool isCurrent = string.Equals(uri, VaultTree, StringComparison.Ordinal);
+            string tag = isDefault ? "（默认输出）" : isCurrent ? "（当前）" : "";
+            if (hideNames) return $"加密路径 {idx + 1}{tag}";
+            string name = DocumentsContract.GetTreeDocumentId(Uri.Parse(uri)) ?? uri;
+            return $"{name}{tag}";
+        }).ToArray();
+        new AlertDialog.Builder(this)!.SetTitle("最近加密路径")!
+            .SetItems(labels, async (_, e) =>
+            {
+                var target = folders[e.Which];
+                var temporary = string.Equals(target, _preferences.EncryptionOutputFolder, StringComparison.Ordinal) ? null : target;
+                await ChangeMode(true, temporary, force: true);
             })!.SetNegativeButton("取消", (_, _) => { })!.ShowSecure();
     }
 

@@ -247,7 +247,18 @@ try
             Assert(p.SeekTarget(100, 1000, -1) == 0 && p.SeekTarget(950, 1000, 1) == 999, "bounds");
             Assert(p.SeekTarget(long.MaxValue - 2, 0, 1) == long.MaxValue, "overflow");
         }
-        Assert(new PlaybackPreferences { Rate = float.NaN, SeekSeconds = 7 }.Validate() == new PlaybackPreferences(), "invalid preferences accepted");
+        Assert(new PlaybackPreferences { Rate = float.NaN, SeekSeconds = 7, Volume = 180 }.Validate() == new PlaybackPreferences(), "invalid preferences accepted");
+        var tracked = new PlaybackPreferences { Volume = 65, LastEncryptionSourceFolder = Path.Combine(root, "源视频"), EncryptionOutputFolder = Path.Combine(root, "密文输出") };
+        for (int i = 0; i < 12; i++) tracked = tracked.RememberEncryptionFolder(Path.Combine(root, $"vault-{i}"));
+        tracked = tracked.RememberEncryptionFolder(Path.Combine(root, "vault-3"));
+        tracked.Save(settings);
+        var loaded = PlaybackPreferences.Load(settings);
+        Assert(loaded == tracked, "encryption path history roundtrip");
+        Assert(loaded.Volume == 65, "volume roundtrip");
+        Assert(loaded.RecentEncryptionFolders.Length == PlaybackPreferences.MaxRecentEncryptionFolders, "recent encryption folders bounded");
+        Assert(loaded.RecentEncryptionFolders[0].EndsWith("vault-3", StringComparison.Ordinal), "recent encryption folder promoted");
+        var retained = loaded.RetainEncryptionFolders(path => path.EndsWith("vault-3", StringComparison.Ordinal) ? path : null);
+        Assert(retained.RecentEncryptionFolders.Length == 1 && retained.RecentEncryptionFolders[0].EndsWith("vault-3", StringComparison.Ordinal), "retain encryption folders filter");
     });
     await TestAsync("multi-select encryption, duplicate names and per-file failures", async () =>
     {
@@ -293,6 +304,73 @@ try
     await Test("encrypted identity changes when the same original is encrypted twice", () =>
     {
         var a = MediaSource.FromPath(Encrypt([1, 2, 3])); var b = MediaSource.FromPath(Encrypt([1, 2, 3])); Assert(a.Fingerprint() != b.Fingerprint(), "key/salt reuse");
+    });
+    await Test("2-slot LRU cache avoids re-decrypting alternating seeks within 3-chunk budget", () =>
+    {
+        using var reader = new EncryptedMediaStream(Encrypt(new byte[chunk * 10]), password);
+        Assert(reader.BufferCapacityBytes <= chunk * 3, "exceeded 3-chunk buffer budget");
+        for (int i = 0; i < 6; i++)
+        {
+            reader.Position = 0; Assert(reader.ReadByte() == 0, "block 0 read");
+            reader.Seek(-1, SeekOrigin.End); Assert(reader.ReadByte() == 0, "last block read");
+        }
+        Assert(reader.BlocksDecrypted == 2, $"expected 2 decrypted blocks, got {reader.BlocksDecrypted}");
+    });
+    await Test("session key cache skips redundant PBKDF2 and rejects length tampering", () =>
+    {
+        var data = RandomNumberGenerator.GetBytes(chunk + 19);
+        var path = Encrypt(data);
+        var file = MediaSource.FromPath(path);
+        var originalDerive = PasswordKeyDerivation.Pbkdf2Sha256;
+        int derivations = 0;
+        PasswordKeyDerivation.Pbkdf2Sha256 = (p, s, k, iter) => { Interlocked.Increment(ref derivations); originalDerive(p, s, k, iter); };
+        try
+        {
+            using var keyCache = new MediaKeyCache(maxEntries: 8);
+            Assert(CipherCheck.Inspect(file, password, out var fp, false, keyCache) is null && fp is { Length: 64 }, "inspect failed");
+            Assert(derivations == 1 && keyCache.Count == 1, "expected 1 PBKDF2 on inspect");
+            using (var stream = new EncryptedMediaStream(path, password, keyCache))
+            {
+                var got = new byte[data.Length]; stream.ReadExactly(got);
+                Assert(got.SequenceEqual(data), "cached key decrypt mismatch");
+            }
+            Assert(derivations == 1, $"expected 0 extra PBKDF2 on cached open, got {derivations}");
+            var truncated = File.ReadAllBytes(path)[..^1];
+            Throws<InvalidDataException>(() => { using var bad = new EncryptedMediaStream(new MemoryStream(truncated), password, keyCache: keyCache); });
+            keyCache.Dispose();
+            Assert(keyCache.Count == 0, "disposed cache not cleared");
+        }
+        finally { PasswordKeyDerivation.Pbkdf2Sha256 = originalDerive; }
+    });
+    await TestAsync("parallel batch encryption handles duplicate names safely", async () =>
+    {
+        var folder = Path.Combine(root, "parallel-batch");
+        var data = RandomNumberGenerator.GetBytes(chunk + 33);
+        var sources = Enumerable.Range(0, 5).Select(i => new MediaSource($"p-{i}", "same.mp4", data.Length, () => new MemoryStream(data))).ToArray();
+        var results = await BatchEncryptor.RunAsync(sources, folder, password.AsMemory(), options: new(chunk, 100000), maxWorkers: 3);
+        Assert(results.Count == 5 && results.All(r => r.Error is null && r.OutputPath is not null), "parallel batch failed");
+        Assert(results.Select(r => r.OutputPath!).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 5, "duplicate output paths");
+        foreach (var r in results)
+        {
+            using var s = new EncryptedMediaStream(r.OutputPath!, password);
+            var got = new byte[data.Length]; s.ReadExactly(got);
+            Assert(got.SequenceEqual(data), "parallel encrypted data mismatch");
+        }
+    });
+    await Test("compact binary preview cache shrinks payload and ignores legacy entries", () =>
+    {
+        var folder = Path.Combine(root, "previews-compact");
+        var id = new string('B', 64);
+        var pixels = new byte[256 * 144 * 4];
+        for (int i = 0; i < pixels.Length; i += 4) { pixels[i] = 40; pixels[i + 1] = 80; pixels[i + 2] = 120; pixels[i + 3] = 255; }
+        using var cache = new PreviewCache(folder, password);
+        cache.Write(id, new(256, 144, 9000, "video", pixels));
+        var fileSize = new FileInfo(Path.Combine(folder, id + ".vthumb")).Length;
+        Assert(fileSize < pixels.Length / 4, $"expected compact thumbnail, got {fileSize} bytes");
+        var restored = cache.Read(id)!;
+        Assert(restored.Width == 256 && restored.Height == 144 && restored.DurationMs == 9000 && restored.Pixels.SequenceEqual(pixels), "compact preview mismatch");
+        File.WriteAllText(Path.Combine(folder, id + ".vthumb"), "{\"legacy\":true}");
+        Assert(cache.Read(id) is null, "legacy/invalid cache should return null");
     });
     if (args.Length > 0) await Test("reads independently generated VLTAV002 compatibility fixture", () =>
     {

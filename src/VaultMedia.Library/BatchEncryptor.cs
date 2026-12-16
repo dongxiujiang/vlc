@@ -8,31 +8,73 @@ public static class BatchEncryptor
 {
     public static async Task<IReadOnlyList<BatchItemResult>> RunAsync(IReadOnlyList<MediaSource> inputs, string outputFolder,
         ReadOnlyMemory<char> password, IProgress<BatchProgress>? progress = null, CancellationToken cancellationToken = default,
-        EncryptionOptions? options = null)
+        EncryptionOptions? options = null, int maxWorkers = 1)
     {
         if (password.Length < 8) throw new ArgumentException("密码至少需要 8 个字符。");
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxWorkers, 1);
         Directory.CreateDirectory(outputFolder);
-        return await Task.Run(() =>
+        var results = new BatchItemResult?[inputs.Count];
+        if (maxWorkers == 1 || inputs.Count <= 1)
         {
-            var results = new List<BatchItemResult>();
-            for (int index = 0; index < inputs.Count; index++)
+            return await Task.Run(() =>
             {
-                cancellationToken.ThrowIfCancellationRequested(); var source = inputs[index];
-                var output = AvailablePath(outputFolder, source.DisplayName);
-                var report = new InlineProgress(p => progress?.Report(new(index + 1, inputs.Count, source.DisplayName, p.CompletedBytes, p.TotalBytes)));
-                try
+                for (int index = 0; index < inputs.Count; index++)
                 {
-                    long size = GetSourceLength(source, cancellationToken);
-                    using var stream = source.Open();
-                    MediaEncryptor.EncryptStream(stream, size, output, password.Span, options, report, cancellationToken);
-                    results.Add(new(source.Id, output, null));
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var source = inputs[index];
+                    var output = AvailablePath(outputFolder, source.DisplayName);
+                    var report = new InlineProgress(p => progress?.Report(new(index + 1, inputs.Count, source.DisplayName, p.CompletedBytes, p.TotalBytes)));
+                    results[index] = EncryptSingle(source, output, password.Span, options, report, cancellationToken);
                 }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.Security.Cryptography.CryptographicException)
-                { results.Add(new(source.Id, null, e.Message)); }
+                return (IReadOnlyList<BatchItemResult>)results!;
+            }, cancellationToken);
+        }
+
+        var pathGate = new object();
+        var reserved = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        int completedCount = 0;
+        var rootDrive = Path.GetPathRoot(Path.GetFullPath(outputFolder));
+        long? AvailableSpace(MediaSource _)
+        {
+            if (string.IsNullOrEmpty(rootDrive)) return null;
+            try { return new DriveInfo(rootDrive).AvailableFreeSpace; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+        }
+
+        await FileBatchScheduler.RunAsync(inputs, Math.Min(maxWorkers, inputs.Count), AvailableSpace, async index =>
+        {
+            var source = inputs[index];
+            string output;
+            lock (pathGate)
+            {
+                output = AvailablePath(outputFolder, source.DisplayName, reserved);
+                reserved.Add(output);
             }
-            return (IReadOnlyList<BatchItemResult>)results;
+            var report = new InlineProgress(p =>
+            {
+                int done = Volatile.Read(ref completedCount);
+                progress?.Report(new(Math.Min(inputs.Count, done + 1), inputs.Count, source.DisplayName, p.CompletedBytes, p.TotalBytes));
+            });
+            results[index] = await Task.Run(() => EncryptSingle(source, output, password.Span, options, report, cancellationToken), cancellationToken);
+            Interlocked.Increment(ref completedCount);
+            return true;
         }, cancellationToken);
+        return Array.ConvertAll(results, r => r!);
+    }
+
+    private static BatchItemResult EncryptSingle(MediaSource source, string output, ReadOnlySpan<char> password,
+        EncryptionOptions? options, IProgress<EncryptionProgress>? report, CancellationToken cancellationToken)
+    {
+        try
+        {
+            long size = GetSourceLength(source, cancellationToken);
+            using var stream = source.Open();
+            MediaEncryptor.EncryptStream(stream, size, output, password, options, report, cancellationToken);
+            return new(source.Id, output, null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.Security.Cryptography.CryptographicException)
+        { return new(source.Id, null, e.Message); }
     }
     public static void VerifyAndDeleteOriginal(MediaSource original, MediaSource saved, ReadOnlySpan<char> secret,
         Action<MediaSource> delete, CancellationToken token, IProgress<EncryptionProgress>? progress = null)
@@ -45,12 +87,13 @@ public static class BatchEncryptor
         using (var source = original.Open())
         {
             const int verificationBufferSize = 256 * 1024;
-            var actual = new byte[verificationBufferSize]; var expected = new byte[verificationBufferSize];
+            var actual = System.Buffers.ArrayPool<byte>.Shared.Rent(verificationBufferSize);
+            var expected = System.Buffers.ArrayPool<byte>.Shared.Rent(verificationBufferSize);
             try
             {
                 int count;
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                while ((count = decoded.Read(actual)) != 0)
+                while ((count = decoded.Read(actual.AsSpan(0, verificationBufferSize))) != 0)
                 {
                     token.ThrowIfCancellationRequested();
                     if (source.ReadAtLeast(expected.AsSpan(0, count), count, false) != count ||
@@ -64,7 +107,11 @@ public static class BatchEncryptor
                 }
                 if (source.ReadByte() != -1) throw new IOException("源文件已变化，已保留源文件。");
             }
-            finally { Array.Clear(actual); Array.Clear(expected); }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(actual, clearArray: true);
+                System.Buffers.ArrayPool<byte>.Shared.Return(expected, clearArray: true);
+            }
         }
         token.ThrowIfCancellationRequested();
         delete(original);
@@ -130,13 +177,13 @@ public static class BatchEncryptor
         return cleaned + ".dx";
     }
 
-    private static string AvailablePath(string directory, string name)
+    private static string AvailablePath(string directory, string name, HashSet<string>? reserved = null)
     {
         string cleaned = Path.GetFileNameWithoutExtension(EncryptedName(name));
         for (int i = 0; ; i++)
         {
             var candidate = Path.Combine(directory, cleaned + (i == 0 ? "" : $" ({i})") + ".dx");
-            if (!File.Exists(candidate)) return candidate;
+            if (!File.Exists(candidate) && (reserved is null || !reserved.Contains(candidate))) return candidate;
         }
     }
     private sealed class InlineProgress(Action<EncryptionProgress> callback) : IProgress<EncryptionProgress>

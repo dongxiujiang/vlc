@@ -3,7 +3,7 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel x:Name="MenuBar" Background="#FAFAFA" LastChildFill="False">
       <Menu Background="Transparent" Padding="5,2" DockPanel.Dock="Left">
-        <MenuItem Header="媒体(_M)"><MenuItem Header="打开加密文件…" Click="OpenClick"/><MenuItem x:Name="FolderButton" Header="打开文件夹…" Click="FolderClick"/><Separator/><MenuItem x:Name="ImportButton" Header="多选导入并加密…" Click="ImportClick"/></MenuItem>
+        <MenuItem Header="媒体(_M)"><MenuItem Header="打开加密文件…" Click="OpenClick"/><MenuItem x:Name="FolderButton" Header="打开文件夹…" Click="FolderClick"/><MenuItem x:Name="RecentEncryptionMenu" Header="最近加密路径"/><Separator/><MenuItem x:Name="ImportButton" Header="多选导入并加密…" Click="ImportClick"/></MenuItem>
         <MenuItem Header="播放(_P)"><MenuItem Header="播放 / 暂停" InputGestureText="空格" Click="PauseClick"/><MenuItem Header="停止" Click="StopClick"/><Separator/><MenuItem Header="后退" InputGestureText="←" Click="BackClick"/><MenuItem Header="快进" InputGestureText="→" Click="ForwardClick"/></MenuItem>
         <MenuItem Header="视图(_V)"><MenuItem Header="显示 / 隐藏媒体列表" Click="ToggleListClick"/><MenuItem Header="全屏" InputGestureText="F11" Click="FullScreenClick"/></MenuItem>
       </Menu><TextBlock DockPanel.Dock="Right" Text="VaultMedia" Foreground="#8B8D91" Margin="12,5"/>
@@ -25,7 +25,7 @@
         <StackPanel Grid.Row="1" Margin="16,0,16,10"><TextBlock Text="搜索文件名" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,0,0,5"/><TextBox x:Name="SearchBox" TextChanged="SearchChanged" ToolTip="搜索文件名" AutomationProperties.Name="搜索媒体库"/>
           <TextBlock Text="文件密码" Foreground="{StaticResource Muted}" Margin="0,13,0,5" FontSize="11"/>
           <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><PasswordBox x:Name="LibraryPassword" KeyDown="PasswordKeyDown" ToolTip="加密或解锁文件所用的密码" AutomationProperties.Name="文件密码"/><Button Grid.Column="1" Content="解锁" Click="UnlockClick" Background="#EF7900" Foreground="#2A2C30" BorderThickness="0" Margin="7,0,0,0" Padding="17,7"/></Grid>
-          <CheckBox x:Name="Recursive" Content="包含子文件夹" IsChecked="True" Foreground="{StaticResource Muted}" Margin="0,10,0,2" FontSize="11"/>
+          <Grid Margin="0,10,0,2"><CheckBox x:Name="Recursive" Content="包含子文件夹" IsChecked="True" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center"/><Button x:Name="RecentFolderButton" Content="最近加密路径 ▾" Click="RecentFolderButtonClick" HorizontalAlignment="Right" Padding="8,2" FontSize="11" Background="Transparent" BorderBrush="#DADCE0" Foreground="{StaticResource Muted}" ToolTip="快速切换已记录的加密/密文目录"/></Grid>
         </StackPanel>
         <ListBox x:Name="MediaList" Grid.Row="2" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
           <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="Padding" Value="14,9"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -50,7 +50,7 @@
           <Button x:Name="NextButton" IsEnabled="False" Style="{StaticResource IconButton}" Content="{StaticResource NextIcon}" Click="NextClick" ToolTip="下一项" AutomationProperties.Name="下一项"/><Border Width="1" Height="18" Background="#D8DADF" Margin="10,0"/><Button Style="{StaticResource IconButton}" Content="{StaticResource ListIcon}" Click="ToggleListClick" ToolTip="媒体列表" AutomationProperties.Name="显示媒体列表"/><Button Style="{StaticResource IconButton}" Content="{StaticResource FullScreenIcon}" Click="FullScreenClick" ToolTip="全屏（F11）" AutomationProperties.Name="全屏"/>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="倍速" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="11"/><ComboBox x:Name="Speed" SelectionChanged="SpeedChanged" AutomationProperties.Name="播放速度"/><TextBlock Text="跳转 / 秒" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="11" Margin="8,0,0,0"/><ComboBox x:Name="SkipStep" SelectionChanged="SkipChanged" AutomationProperties.Name="跳转秒数"/>
-          <Path Data="{StaticResource SpeakerIcon}" Fill="#6B7179" Width="16" Height="16" Stretch="Uniform" Margin="14,0,6,0"/><Slider x:Name="Volume" Style="{StaticResource SeekSlider}" Width="78" Minimum="0" Maximum="100" Value="100" ValueChanged="VolumeChanged" AutomationProperties.Name="音量"/>
+          <Path Data="{StaticResource SpeakerIcon}" Fill="#6B7179" Width="16" Height="16" Stretch="Uniform" Margin="14,0,6,0"/><Slider x:Name="Volume" Style="{StaticResource SeekSlider}" Width="78" Minimum="0" Maximum="100" Value="100" ValueChanged="VolumeChanged" PreviewMouseLeftButtonUp="VolumeCommit" AutomationProperties.Name="音量"/>
         </StackPanel>
       </Grid>
     </StackPanel></Border>

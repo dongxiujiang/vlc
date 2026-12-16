@@ -48,7 +48,10 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
             more.SetImageDrawable(new PlayerIcon(PlayerSymbol.Import, Color.Rgb(138, 143, 150), Dp(19))); more.SetPadding(Dp(14), Dp(14), Dp(14), Dp(14)); root.AddView(more, new LinearLayout.LayoutParams(Dp(48), Dp(48)));
             var remove = new Button(activity) { Text = "删除", Focusable = false, Visibility = ViewStates.Gone };
             remove.SetTextColor(Color.White); remove.SetBackgroundColor(Color.Rgb(179, 38, 30)); root.AddView(remove, new LinearLayout.LayoutParams(Dp(76), Dp(56)));
-            var created = new Holder(root, image, title, detail, more, check, remove); more.Click += (_, _) => { if (created.Source is { } source) export(source); };
+            var importIcon = new PlayerIcon(PlayerSymbol.Import, Color.Rgb(95, 98, 105), Dp(19));
+            var lockIcon = new PlayerIcon(PlayerSymbol.Lock, Color.Rgb(95, 98, 105), Dp(19));
+            var placeholderIcon = new PlayerIcon(PlayerSymbol.Play, Color.Rgb(190, 195, 202), Dp(24));
+            var created = new Holder(root, image, title, detail, more, check, remove, importIcon, lockIcon, placeholderIcon); more.Click += (_, _) => { if (created.Source is { } source) export(source); };
             remove.Click += (_, _) => { if (created.Source is { } source && source.Id == _deleteId) delete(source); };
             check.Click += (_, _) => { if (created.Source is { IsEncrypted: false } file && Selection is not null) export?.Invoke(file); };
             holder = created; root.Tag = holder;
@@ -61,21 +64,24 @@ internal sealed class MediaAdapter(Activity activity, Action<MediaAdapter.Holder
         holder.Delete.Visibility = _deleteId == item.Id ? ViewStates.Visible : ViewStates.Gone;
         holder.Action.Visibility = Selection is null && _deleteId != item.Id ? ViewStates.Visible : ViewStates.Gone;
         holder.Check.ContentDescription = $"选择 {item.DisplayName}";
-        holder.Action.SetImageDrawable(new PlayerIcon(item.IsEncrypted ? PlayerSymbol.Import : PlayerSymbol.Lock, Color.Rgb(95, 98, 105), Dp(19)));
+        holder.Action.SetImageDrawable(item.IsEncrypted ? holder.ImportIcon : holder.LockIcon);
         holder.Action.ContentDescription = item.IsEncrypted ? "导出加密文件" : "加密此文件";
         if (reusePreview) return holder.Root;
         holder.Cancellation?.Cancel(); holder.Cancellation?.Dispose(); holder.Cancellation = new();
         holder.PreviewReady = false;
-        holder.Image.SetImageDrawable(new PlayerIcon(PlayerSymbol.Play, Color.Rgb(190, 195, 202), Dp(24))); holder.Image.SetScaleType(ImageView.ScaleType.CenterInside); holder.Bitmap?.Dispose(); holder.Bitmap = null;
+        holder.Image.SetImageDrawable(holder.PlaceholderIcon); holder.Image.SetScaleType(ImageView.ScaleType.CenterInside); holder.Bitmap?.Dispose(); holder.Bitmap = null;
         holder.SourceId = item.Id; holder.Title.Text = item.DisplayName;
         var kind = item.IsEncrypted ? "已加密" : "普通媒体 · 点按播放";
         holder.Detail.Text = item.Size >= 0 ? $"{kind} · {item.Size / 1048576.0:F1} MiB" : kind;
         request(holder, item); return holder.Root;
     }
     private int Dp(int n) => (int)(n * activity.Resources!.DisplayMetrics!.Density);
-    internal sealed class Holder(View root, ImageView image, TextView title, TextView detail, ImageButton action, CheckBox check, Button deleteButton) : Java.Lang.Object
+    internal sealed class Holder(View root, ImageView image, TextView title, TextView detail, ImageButton action, CheckBox check, Button deleteButton, Drawable importIcon, Drawable lockIcon, Drawable placeholderIcon) : Java.Lang.Object
     {
         public Button Delete { get; } = deleteButton;
+        public Drawable ImportIcon { get; } = importIcon;
+        public Drawable LockIcon { get; } = lockIcon;
+        public Drawable PlaceholderIcon { get; } = placeholderIcon;
         public bool PreviewReady { get; set; }
         public MediaSource? Source { get; set; }
         public CheckBox Check { get; } = check;

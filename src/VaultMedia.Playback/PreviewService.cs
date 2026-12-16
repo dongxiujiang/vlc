@@ -5,7 +5,7 @@ using VaultMedia.Library;
 namespace VaultMedia.Playback;
 
 /// <summary>One low-resolution decoder at a time. Playback continues using its native GPU view.</summary>
-public sealed class PreviewService(LibVLC engine, PreviewCache cache)
+public sealed class PreviewService(LibVLC engine, PreviewCache cache, MediaKeyCache? keyCache = null)
 {
     private readonly SemaphoreSlim _worker = new(1);
     private const int Width = 256, Height = 144;
@@ -26,7 +26,7 @@ public sealed class PreviewService(LibVLC engine, PreviewCache cache)
 
     private async Task<MediaPreview> DecodeAsync(MediaSource source, ReadOnlyMemory<char> password, CancellationToken token)
     {
-        using var stream = await Task.Run(() => new EncryptedMediaStream(source.Open(), password.Span), token);
+        using var stream = await Task.Run(() => new EncryptedMediaStream(source.Open(), password.Span, keyCache: keyCache), token);
         using var input = new EncryptedMediaInput(stream); using var media = new Media(engine, input);
         media.AddOption(":no-audio"); media.AddOption(":no-spu"); media.AddOption(":avcodec-hw=none");
         using var player = new MediaPlayer(engine);

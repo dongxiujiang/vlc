@@ -14,13 +14,13 @@ public sealed class PlaybackController : IAsyncDisposable
     public bool HasMedia => _media is not null;
     public PlaybackController(LibVLC engine) { _vlc = engine; Player = new(engine) { EnableHardwareDecoding = true }; }
 
-    public async Task PlayAsync(MediaSource source, ReadOnlyMemory<char> password, CancellationToken token = default, long startTimeMs = 0)
+    public async Task PlayAsync(MediaSource source, ReadOnlyMemory<char> password, CancellationToken token = default, long startTimeMs = 0, MediaKeyCache? keyCache = null)
     {
         await _gate.WaitAsync(token);
         try
         {
             Stream stream = await Task.Run(() => source.IsEncrypted
-                ? new EncryptedMediaStream(source.Open(), password.Span)
+                ? new EncryptedMediaStream(source.Open(), password.Span, keyCache: keyCache)
                 : source.Open(), token);
             try { token.ThrowIfCancellationRequested(); await StopInside(); }
             catch { stream.Dispose(); throw; }

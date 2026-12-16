@@ -24,6 +24,7 @@ public sealed partial class MainActivity : Activity
 {
     private const int PickOriginal = 100, PickTree = 101, PickMedia = 102, ExportCiphertext = 103;
     private LibVLC? _vlc; private PlaybackController? _playback; private PreviewCache? _cache; private PreviewService? _previews;
+    private VaultMedia.Core.MediaKeyCache? _keyCache;
     private DocumentAccess _documents = null!; private VideoView _video = null!; private MediaAdapter _adapter = null!; private ListView _list = null!;
     private TextView _status = null!, _elapsed = null!, _duration = null!;
     private SeekBar _seek = null!; private ProgressBar _progress = null!;
@@ -65,11 +66,11 @@ public sealed partial class MainActivity : Activity
             VolumeControlStream = MediaStream;
             VaultMedia.Core.PasswordKeyDerivation.Pbkdf2Sha256 = AndroidPasswordKey.Derive;
             _preferences = PlaybackPreferences.Load(SettingsPath);
-            _preferences = _preferences with
+            _preferences = (_preferences with
             {
                 LastFolder = RestoreTree(_preferences.LastFolder),
                 EncryptionOutputFolder = RestoreTree(_preferences.EncryptionOutputFolder)
-            };
+            }).RetainEncryptionFolders(RestoreTree, StringComparison.Ordinal);
             _vaultMode = _preferences.BrowseCiphertext ?? true;
             _documents = new(ContentResolver!);
             _originalNames = new(Path.Combine(NoBackupFilesDir!.AbsolutePath, "original-names"));
@@ -383,6 +384,13 @@ public sealed partial class MainActivity : Activity
             if (requestCode == PickProof && data.Data is { } proof) { SelectProof(proof); return; }
             if (requestCode == PickVaultTree && data.Data is { } other)
             {
+                var grants = data.Flags & (ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
+                if (grants != 0)
+                {
+                    try { ContentResolver!.TakePersistableUriPermission(other, grants); }
+                    catch (Java.Lang.SecurityException) { }
+                }
+                RecordEncryptionFolder(other.ToString());
                 await ChangeMode(true, other.ToString(), force: true);
                 return;
             }
@@ -563,13 +571,14 @@ public sealed partial class MainActivity : Activity
             foreach (var file in candidates) _encryptedFiles[file.Id] = file;
             _scannedTree = picked is null ? tree : null;
             _password = typed;
+            _keyCache = new();
             await RevealEncrypted(op.Token);
             op.Token.ThrowIfCancellationRequested();
             if (_adapter.Items.Any(f => f.IsEncrypted))
             {
                 _cache = await Task.Run(() => new PreviewCache(Path.Combine(DataPath, "previews"), typed), op.Token);
                 op.Token.ThrowIfCancellationRequested();
-                _previews = new(MediaEngine(), _cache);
+                _previews = new(MediaEngine(), _cache, _keyCache);
             }
             _authenticated = true;
             _adapter.NotifyDataSetChanged();
@@ -602,6 +611,7 @@ public sealed partial class MainActivity : Activity
         if (_currentSource?.IsEncrypted == true) await Stop();
         await Task.WhenAll(_pending.ToArray());
         _cache?.Dispose(); _cache = null;
+        _keyCache?.Dispose(); _keyCache = null;
         Array.Clear(_password); _password = [];
         _adapter.NotifyDataSetChanged();
     }
@@ -669,7 +679,7 @@ public sealed partial class MainActivity : Activity
             // Release it before the foreground player opens the selected media.
             await Task.WhenAll(_pending.ToArray());
             op.Token.ThrowIfCancellationRequested();
-            await _playback.PlayAsync(source, _password, op.Token, start);
+            await _playback.PlayAsync(source, _password, op.Token, start, _keyCache);
             op.Token.ThrowIfCancellationRequested();
             if (_restartTarget is { } latest && latest != start) _playback.Player.Time = latest;
             if (!_destroyed)
@@ -797,6 +807,6 @@ public sealed partial class MainActivity : Activity
     {
         while (_operation is not null) await Task.Delay(50);
         await Task.WhenAll(_pending.ToArray());
-        if (_playback is not null) { await _playback.StopAsync(); _video.MediaPlayer = null; await _playback.DisposeAsync(); } _video?.Dispose(); _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password); _handler.Dispose();
+        if (_playback is not null) { await _playback.StopAsync(); _video.MediaPlayer = null; await _playback.DisposeAsync(); } _video?.Dispose(); _cache?.Dispose(); _keyCache?.Dispose(); _keyCache = null; _vlc?.Dispose(); Array.Clear(_password); _handler.Dispose();
     }
 }

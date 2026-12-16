@@ -21,6 +21,9 @@ public partial class MainWindow : Window
     private readonly string _data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VaultMedia");
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private LibVLC? _vlc; private PlaybackController? _playback; private PreviewCache? _cache; private PreviewService? _previews;
+    private VaultMedia.Core.MediaKeyCache? _keyCache;
+    private object? _playIcon, _pauseIcon;
+    private Exception? _reportedInputError;
     private char[] _password = []; private CancellationTokenSource _previewCts = new(); private CancellationTokenSource? _operation;
     private readonly HashSet<MediaRow> _visible = []; private bool _dragging, _closing, _ready, _fullScreen, _allowClose;
     private readonly List<Task> _pending = []; private int _generation;
@@ -33,11 +36,14 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent(); _preferences = PlaybackPreferences.Load(SettingsPath);
+        _playIcon = FindResource("PlayIcon"); _pauseIcon = FindResource("PauseIcon");
         MediaList.ItemsSource = _rows;
         Recursive.IsChecked = _preferences.RecursiveFolders;
         ((System.Collections.Specialized.INotifyCollectionChanged)MediaList.Items).CollectionChanged += (_, _) => UpdateLibrarySummary();
         Speed.ItemsSource = PlaybackPreferences.Rates; Speed.SelectedItem = _preferences.Rate;
         SkipStep.ItemsSource = PlaybackPreferences.SeekSteps; SkipStep.SelectedItem = _preferences.SeekSeconds; UpdateSkipLabels();
+        Volume.Value = _preferences.Volume;
+        RebuildRecentEncryptionMenu();
         CollectionViewSource.GetDefaultView(_rows).Filter = item => item is MediaRow row && row.Name.Contains(SearchBox.Text, StringComparison.OrdinalIgnoreCase);
         _timer.Tick += Tick; Loaded += Initialize;
     }
@@ -77,10 +83,13 @@ public partial class MainWindow : Window
                 if (i % 128 == 127) await Dispatcher.Yield(DispatcherPriority.Background);
             }
             UpdateLibrarySummary();
-            _preferences = _preferences with { LastFolder = Path.GetFullPath(folder), RecursiveFolders = recursive };
+            var fullFolder = Path.GetFullPath(folder);
+            _preferences = _preferences with { LastFolder = fullFolder, RecursiveFolders = recursive };
+            if (sources.Count > 0) _preferences = _preferences.RememberEncryptionFolder(fullFolder);
             UpdateTrackButtons();
-            Status.Text = $"已扫描 {_rows.Count} 个加密媒体。输入密码并点击解锁。";
+            Status.Text = $"已扫描 {_rows.Count} 个加密媒体（{Path.GetFileName(fullFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))}）。输入密码并点击解锁。";
             SavePreferences();
+            RebuildRecentEncryptionMenu();
             if (_password.Length > 0) foreach (var row in _visible.ToArray()) RequestPreview(row);
         }
         catch (OperationCanceledException) { Status.Text = "已取消扫描。"; }
@@ -118,6 +127,7 @@ public partial class MainWindow : Window
             }
             await Task.WhenAll(_pending.ToArray());
             _cache?.Dispose(); _cache = null;
+            _keyCache?.Dispose(); _keyCache = null;
             if (typed.Length == 0) { Status.Text = "请输入文件密码。"; LibraryPassword.Focus(); return; }
             operation.Token.ThrowIfCancellationRequested();
             if (_closing) return;
@@ -129,7 +139,7 @@ public partial class MainWindow : Window
                 operation.Token.ThrowIfCancellationRequested();
                 return;
             }
-            _password = typed; _previews = new(_vlc, _cache);
+            _password = typed; _keyCache = new(); _previews = new(_vlc, _cache, _keyCache);
             foreach (var row in _visible.ToArray()) RequestPreview(row);
             Status.Text = _rows.Count == 0 ? "请打开 .dx 文件或密文文件夹。" : "预览将逐项验证密码。点击已验证的媒体即可播放。";
         }
@@ -188,7 +198,8 @@ public partial class MainWindow : Window
         try
         {
             Video.Visibility = Visibility.Visible; EmptyVideo.Visibility = Visibility.Collapsed;
-            await _playback.PlayAsync(row.Source, _password, op.Token);
+            _reportedInputError = null;
+            await _playback.PlayAsync(row.Source, _password, op.Token, keyCache: _keyCache);
             _currentRow = row; MediaList.SelectedItem = row; UpdateTrackButtons();
             NowPlaying.Text = row.Name; Status.Text = "内部解密播放中，磁盘文件保持密文。";
             if (!_fullScreen) FullScreenClick(this, new RoutedEventArgs());
@@ -202,32 +213,65 @@ public partial class MainWindow : Window
         if (_operation is not null) return;
         if (LibraryPassword.Password.Length < 8) { Status.Text = "先在列表上方输入至少 8 位加密密码，再选择多选加密。"; LibraryPassword.Focus(); return; }
         var picker = new OpenFileDialog { Title = "多选需要加密的音视频", Multiselect = true, Filter = "音视频|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.mp3;*.flac;*.wav;*.m4a;*.aac;*.ogg;*.opus;*.ts|所有文件|*.*" };
+        if (Directory.Exists(_preferences.LastEncryptionSourceFolder)) picker.InitialDirectory = _preferences.LastEncryptionSourceFolder;
         if (picker.ShowDialog(this) != true) return;
-        var folder = new OpenFolderDialog { Title = "选择密文输出文件夹" }; if (folder.ShowDialog(this) != true) return;
+        var folder = new OpenFolderDialog { Title = "选择密文输出文件夹" };
+        var defaultOutput = Directory.Exists(_preferences.EncryptionOutputFolder) ? _preferences.EncryptionOutputFolder
+            : Directory.Exists(_preferences.LastFolder) ? _preferences.LastFolder : null;
+        if (defaultOutput is not null) folder.InitialDirectory = defaultOutput;
+        if (folder.ShowDialog(this) != true) return;
+        var sourceDir = picker.FileNames.Length > 0 ? Path.GetDirectoryName(picker.FileNames[0]) : null;
+        var outputDir = Path.GetFullPath(folder.FolderName);
+        _preferences = (_preferences with
+        {
+            LastEncryptionSourceFolder = string.IsNullOrWhiteSpace(sourceDir) ? _preferences.LastEncryptionSourceFolder : Path.GetFullPath(sourceDir),
+            EncryptionOutputFolder = outputDir,
+            ChoseEncryptionDestination = true
+        }).RememberEncryptionFolder(outputDir);
+        SavePreferences();
+        RebuildRecentEncryptionMenu();
         var password = LibraryPassword.Password.ToCharArray(); LibraryPassword.Clear();
         if (password.Length < 8) { Array.Clear(password); Status.Text = "请在密码框输入至少 8 位密码后再批量加密。"; return; }
         using var op = new CancellationTokenSource(); _operation = op; Busy(true); CancelPreviews();
+        int succeeded = 0;
         try
         {
             var progress = new Progress<BatchProgress>(p => { Progress.Value = p.TotalBytes == 0 ? 0 : 100.0 * p.CompletedBytes / p.TotalBytes; Status.Text = $"加密 {p.Index}/{p.Count} · {p.Name} · {Progress.Value:F0}%"; });
-            var result = await BatchEncryptor.RunAsync(picker.FileNames.Select(MediaSource.FromPath).ToArray(), folder.FolderName, password, progress, op.Token);
+            int workers = Math.Clamp(Environment.ProcessorCount, 1, 4);
+            var result = await BatchEncryptor.RunAsync(picker.FileNames.Select(MediaSource.FromPath).ToArray(), outputDir, password, progress, op.Token, maxWorkers: workers);
             AddSources(result.Where(r => r.OutputPath is not null).Select(r => MediaSource.FromPath(r.OutputPath!)));
-            Status.Text = $"完成 {result.Count(r => r.Error is null)}/{result.Count} 项；原文件保留。失败项：{string.Join("；", result.Where(r => r.Error is not null).Select(r => Path.GetFileName(r.InputId) + ": " + r.Error))}";
+            succeeded = result.Count(r => r.Error is null);
+            var failures = result.Where(r => r.Error is not null).Select(r => Path.GetFileName(r.InputId) + ": " + r.Error).ToArray();
+            Status.Text = failures.Length == 0
+                ? $"完成 {succeeded}/{result.Count} 项，已保存到 {outputDir}（原文件保留）。"
+                : $"完成 {succeeded}/{result.Count} 项，原文件保留。失败项：{string.Join("；", failures)}";
         }
         catch (OperationCanceledException) { Status.Text = "已取消。已完成的密文保留，当前未完成文件已清理。"; }
         catch (Exception error) { ShowError(error); }
         finally { Array.Clear(password); _operation = null; Busy(false); }
+        if (!_closing && succeeded > 0 && !string.Equals(_preferences.LastFolder, outputDir, StringComparison.OrdinalIgnoreCase))
+        {
+            var answer = MessageBox.Show(this, $"已完成 {succeeded} 项加密并记录路径：\n{outputDir}\n\n是否立即切换到该目录查看密文？", "加密完成", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (answer == MessageBoxResult.Yes) await Scan(outputDir);
+        }
     }
     private void Tick(object? sender, EventArgs e)
     {
         if (_playback is null) return;
         var playing = _playback.Player.IsPlaying;
-        PauseButton.Content = FindResource(playing ? "PauseIcon" : "PlayIcon");
-        if (_wasPlaying && !playing) foreach (var row in _visible.ToArray()) RequestPreview(row);
-        _wasPlaying = playing;
+        if (playing != _wasPlaying)
+        {
+            PauseButton.Content = playing ? _pauseIcon : _playIcon;
+            if (!playing) foreach (var row in _visible.ToArray()) RequestPreview(row);
+            _wasPlaying = playing;
+        }
         if (!_dragging) Timeline.Value = Math.Clamp(_playback.Player.Position * 1000.0, 0, 1000);
         Clock.Text = $"{Format(_playback.Player.Time)} / {Format(_playback.Player.Length)}";
-        if (_playback.InputError is { } error) ShowError(error);
+        if (_playback.InputError is { } error && !ReferenceEquals(error, _reportedInputError))
+        {
+            _reportedInputError = error;
+            ShowError(error);
+        }
     }
     private static string Format(long ms) => ms <= 0 ? "00:00" : TimeSpan.FromMilliseconds(ms).ToString(ms >= 3600000 ? @"hh\:mm\:ss" : @"mm\:ss");
     private void SpeedChanged(object sender, SelectionChangedEventArgs e)
@@ -248,7 +292,75 @@ public partial class MainWindow : Window
         { Status.Text = "设置已在本次应用，无法写入设置文件：" + e.Message; }
     }
     private void UpdateSkipLabels() { BackButton.ToolTip = $"后退 {_preferences.SeekSeconds} 秒（←）"; ForwardButton.ToolTip = $"快进 {_preferences.SeekSeconds} 秒（→）"; }
-    private void VolumeChanged(object sender, RoutedPropertyChangedEventArgs<double> e) { if (_playback is not null) _playback.Player.Volume = (int)e.NewValue; }
+    private void VolumeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        int volume = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
+        if (_playback is not null) _playback.Player.Volume = volume;
+        if (_ready) _preferences = _preferences with { Volume = volume };
+    }
+    private void VolumeCommit(object sender, MouseButtonEventArgs e)
+    {
+        if (_ready) SavePreferences();
+    }
+    private void RebuildRecentEncryptionMenu()
+    {
+        if (RecentEncryptionMenu is null) return;
+        RecentEncryptionMenu.Items.Clear();
+        var folders = _preferences.RecentEncryptionFolders ?? [];
+        if (folders.Length == 0)
+        {
+            RecentEncryptionMenu.Items.Add(new MenuItem { Header = "暂无已记录的加密路径", IsEnabled = false });
+            if (RecentFolderButton is not null) RecentFolderButton.IsEnabled = false;
+            return;
+        }
+        if (RecentFolderButton is not null) RecentFolderButton.IsEnabled = true;
+        foreach (var path in folders)
+        {
+            bool exists = Directory.Exists(path);
+            bool isDefault = string.Equals(path, _preferences.EncryptionOutputFolder, StringComparison.OrdinalIgnoreCase);
+            var item = new MenuItem
+            {
+                Header = (isDefault ? "[默认输出] " : "") + path + (exists ? "" : "（不存在）"),
+                IsEnabled = exists,
+                ToolTip = path
+            };
+            var target = path;
+            item.Click += async (_, _) => { if (_ready && _operation is null) await Scan(target); };
+            RecentEncryptionMenu.Items.Add(item);
+        }
+        RecentEncryptionMenu.Items.Add(new Separator());
+        var prune = new MenuItem { Header = "清理失效路径" };
+        prune.Click += (_, _) =>
+        {
+            _preferences = _preferences.RetainEncryptionFolders(p => Directory.Exists(p) ? p : null);
+            SavePreferences();
+            RebuildRecentEncryptionMenu();
+            Status.Text = "已清理不存在的加密路径记录。";
+        };
+        RecentEncryptionMenu.Items.Add(prune);
+    }
+    private void RecentFolderButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _operation is not null) return;
+        var folders = _preferences.RecentEncryptionFolders ?? [];
+        if (folders.Length == 0) { Status.Text = "暂无已记录的加密路径。"; return; }
+        var menu = new ContextMenu();
+        foreach (var path in folders)
+        {
+            bool exists = Directory.Exists(path);
+            bool isDefault = string.Equals(path, _preferences.EncryptionOutputFolder, StringComparison.OrdinalIgnoreCase);
+            var item = new MenuItem
+            {
+                Header = (isDefault ? "[默认输出] " : "") + path + (exists ? "" : "（不存在）"),
+                IsEnabled = exists
+            };
+            var target = path;
+            item.Click += async (_, _) => { if (_ready && _operation is null) await Scan(target); };
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = RecentFolderButton;
+        menu.IsOpen = true;
+    }
     private void BackClick(object sender, RoutedEventArgs e) => _playback?.Skip(-1);
     private void ForwardClick(object sender, RoutedEventArgs e) => _playback?.Skip(1);
     private int CurrentIndex => _currentRow is null ? -1 : MediaList.Items.IndexOf(_currentRow);
@@ -334,7 +446,8 @@ public partial class MainWindow : Window
         while (_operation is not null) await Task.Delay(50);
         await Task.WhenAll(_pending.ToArray());
         if (_playback is not null) { await _playback.StopAsync(); Video.MediaPlayer = null; await _playback.DisposeAsync(); } Video.Dispose();
-        _cache?.Dispose(); _vlc?.Dispose(); Array.Clear(_password);
+        SavePreferences();
+        _cache?.Dispose(); _keyCache?.Dispose(); _keyCache = null; _vlc?.Dispose(); Array.Clear(_password);
         // WPF must finish processing the cancelled Closing event before the final Close.
         await Dispatcher.InvokeAsync(() =>
         {
