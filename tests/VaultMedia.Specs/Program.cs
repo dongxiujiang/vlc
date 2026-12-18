@@ -247,7 +247,13 @@ try
             Assert(p.SeekTarget(100, 1000, -1) == 0 && p.SeekTarget(950, 1000, 1) == 999, "bounds");
             Assert(p.SeekTarget(long.MaxValue - 2, 0, 1) == long.MaxValue, "overflow");
         }
-        Assert(new PlaybackPreferences { Rate = float.NaN, SeekSeconds = 7, Volume = 180 }.Validate() == new PlaybackPreferences(), "invalid preferences accepted");
+        Assert(new PlaybackPreferences { Rate = float.NaN, SeekSeconds = 7, Volume = 180, OrientationLock = "invalid" }.Validate() == new PlaybackPreferences(), "invalid preferences accepted");
+        foreach (var mode in PlaybackPreferences.OrientationModes)
+        {
+            var oriented = new PlaybackPreferences { OrientationLock = mode.ToUpperInvariant() };
+            oriented.Save(settings);
+            Assert(PlaybackPreferences.Load(settings).OrientationLock == mode, $"orientation lock {mode} did not persist");
+        }
         var tracked = new PlaybackPreferences { Volume = 65, LastEncryptionSourceFolder = Path.Combine(root, "源视频"), EncryptionOutputFolder = Path.Combine(root, "密文输出") };
         for (int i = 0; i < 12; i++) tracked = tracked.RememberEncryptionFolder(Path.Combine(root, $"vault-{i}"));
         tracked = tracked.RememberEncryptionFolder(Path.Combine(root, "vault-3"));

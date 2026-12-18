@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content.PM;
 using ColorStateList = Android.Content.Res.ColorStateList;
 using Android.Graphics;
 using Android.Graphics.Drawables;
@@ -28,12 +29,20 @@ public sealed partial class MainActivity
     private Action? _refreshVolumePanel;
     private View _gestureSurface = null!;
     private int _lastVolumePercent;
-    private long _volumeHintUntil;
+    private long _hintUntil;
     private Java.Lang.Runnable _startHold = null!;
+    private Java.Lang.Runnable _singleTapRunnable = null!;
+    private long _lastTapTime;
+    private float _lastTapX, _lastTapY;
+    private bool _singleTapPending;
     private float? _rateBeforeHold;
     private FrameLayout _videoViewport = null!;
     private int _renderWidth, _renderHeight;
     private bool _videoGeometryKnown;
+    private ImageButton _orientationLockButton = null!, _rotateButton = null!;
+    private Button _stepBackButton = null!, _stepForwardButton = null!, _speedButton = null!;
+    private const long ControlHideTimeoutMs = 4000;
+    private const long DoubleTapWindowMs = 260;
 
     // Keep VLC's buffer geometry stable and let Android composite it at the fitted size.
     // Resizing the decoder surface during rotation can leave the previous frame in a corner.
@@ -144,29 +153,160 @@ public sealed partial class MainActivity
         float previous = player.Rate;
         if (player.SetRate(2f) != 0) return;
         _rateBeforeHold = previous;
+        ClearPendingSingleTap();
+        _hintUntil = 0;
         _seekHint.Text = "2×";
         _seekHint.Visibility = ViewStates.Visible;
     }
 
-    private Button StepButton(int seconds)
+    private void ShowTransientHint(string text, long durationMs = 1200)
     {
-        var button = Button(seconds < 0 ? "−15s" : "+15s", () =>
+        _seekHint.Text = text;
+        _seekHint.Visibility = ViewStates.Visible;
+        _hintUntil = SystemClock.UptimeMillis() + durationMs;
+    }
+
+    private bool IsLandscapeNow()
+        => Resources?.Configuration?.Orientation == Android.Content.Res.Orientation.Landscape
+           || (_playerPane is { Width: > 0, Height: > 0 } && _playerPane.Width > _playerPane.Height);
+
+    private string OrientationModeLabel(string mode) => mode switch
+    {
+        PlaybackPreferences.OrientationPortrait => "锁定竖屏",
+        PlaybackPreferences.OrientationLandscape => "锁定横屏",
+        _ => "自动旋转"
+    };
+
+    private void ApplyPlayerOrientation()
+    {
+        if (!_playerExpanded) return;
+        string mode = PlaybackPreferences.NormalizeOrientation(_preferences.OrientationLock);
+        RequestedOrientation = mode switch
         {
-            if (_playback is null || (AtEnd && seconds > 0)) return;
-            long current = _restartTarget ?? (AtEnd ? MediaLength : _playback.Player.Time);
-            SeekTo(current + seconds * 1000L);
+            PlaybackPreferences.OrientationPortrait => ScreenOrientation.Portrait,
+            PlaybackPreferences.OrientationLandscape => ScreenOrientation.SensorLandscape,
+            _ => ScreenOrientation.FullSensor
+        };
+        UpdateOrientationButtons();
+    }
+
+    private void SetOrientationMode(string mode, string toast)
+    {
+        string normalized = PlaybackPreferences.NormalizeOrientation(mode);
+        _preferences = _preferences with { OrientationLock = normalized };
+        _preferences.Save(SettingsPath);
+        ApplyPlayerOrientation();
+        ShowTransientHint(toast, 1500);
+        SetControls(true);
+    }
+
+    private void ToggleOrientationLock()
+    {
+        if (_preferences.OrientationLock == PlaybackPreferences.OrientationAuto)
+        {
+            bool landscape = IsLandscapeNow();
+            SetOrientationMode(
+                landscape ? PlaybackPreferences.OrientationLandscape : PlaybackPreferences.OrientationPortrait,
+                landscape ? "已锁定横屏" : "已锁定竖屏");
+        }
+        else
+        {
+            SetOrientationMode(PlaybackPreferences.OrientationAuto, "已恢复自动旋转");
+        }
+    }
+
+    private void RotatePlayerOrientation()
+    {
+        bool toLandscape = !IsLandscapeNow();
+        SetOrientationMode(
+            toLandscape ? PlaybackPreferences.OrientationLandscape : PlaybackPreferences.OrientationPortrait,
+            toLandscape ? "已切换并锁定横屏" : "已切换并锁定竖屏");
+    }
+
+    private void UpdateOrientationButtons()
+    {
+        if (_orientationLockButton is null) return;
+        string mode = PlaybackPreferences.NormalizeOrientation(_preferences.OrientationLock);
+        bool locked = mode != PlaybackPreferences.OrientationAuto;
+        _orientationLockButton.SetImageDrawable(new PlayerIcon(
+            locked ? PlayerSymbol.Lock : PlayerSymbol.Unlock,
+            locked ? Accent : Color.White,
+            Dp(22)));
+        _orientationLockButton.ContentDescription = mode switch
+        {
+            PlaybackPreferences.OrientationLandscape => "已锁定横屏，点击恢复自动旋转",
+            PlaybackPreferences.OrientationPortrait => "已锁定竖屏，点击恢复自动旋转",
+            _ => "锁定当前屏幕方向"
+        };
+    }
+
+    private void UpdatePlayerQuickControls()
+    {
+        if (_stepBackButton is not null)
+        {
+            _stepBackButton.Text = $"−{_preferences.SeekSeconds}s";
+            _stepBackButton.ContentDescription = $"后退 {_preferences.SeekSeconds} 秒";
+        }
+        if (_stepForwardButton is not null)
+        {
+            _stepForwardButton.Text = $"+{_preferences.SeekSeconds}s";
+            _stepForwardButton.ContentDescription = $"快进 {_preferences.SeekSeconds} 秒";
+        }
+        if (_speedButton is not null)
+        {
+            _speedButton.Text = $"{_preferences.Rate:0.##}×";
+            _speedButton.ContentDescription = $"播放倍速 {_preferences.Rate:0.##} 倍";
+        }
+        UpdateOrientationButtons();
+    }
+
+    private void SeekBy(int seconds)
+    {
+        if (_playback is null || (AtEnd && seconds > 0)) return;
+        long current = _restartTarget ?? (AtEnd ? MediaLength : _playback.Player.Time);
+        SeekTo(current + seconds * 1000L);
+    }
+
+    private void ShowSpeedPicker()
+    {
+        new AlertDialog.Builder(this)!.SetTitle("播放倍速")!.SetItems(PlaybackPreferences.Rates.Select(x => $"{x:0.##}×").ToArray(), (_, choice) =>
+        {
+            float rate = PlaybackPreferences.Rates[choice.Which];
+            if (_playback?.SetRate(rate) == true)
+            {
+                _preferences = _preferences with { Rate = rate };
+                _preferences.Save(SettingsPath);
+                UpdatePlayerQuickControls();
+                ShowTransientHint($"倍速 {rate:0.##}×", 1000);
+                SetControls(true);
+            }
+        })!.ShowSecure();
+    }
+
+    private Button StepButton(int direction)
+    {
+        var button = Button("", () =>
+        {
+            int delta = direction * _preferences.SeekSeconds;
+            SeekBy(delta);
+            ShowTransientHint(delta < 0 ? $"后退 {-delta} 秒" : $"快进 {delta} 秒", 900);
             SetControls(true);
         });
-        button.ContentDescription = seconds < 0 ? "后退 15 秒" : "快进 15 秒";
         button.SetTextColor(Color.White);
         button.SetPadding(0, 0, 0, 0);
-        button.LayoutParameters = new LinearLayout.LayoutParams(Dp(52), Dp(48));
+        button.LayoutParameters = new LinearLayout.LayoutParams(Dp(48), Dp(48));
         return button;
     }
 
     private void BuildPlayer()
     {
         _startHold = new Java.Lang.Runnable(StartHold);
+        _singleTapRunnable = new Java.Lang.Runnable(() =>
+        {
+            _singleTapPending = false;
+            if (_playerExpanded && !_horizontal && !_vertical && !_rateBeforeHold.HasValue)
+                SetControls(!_controlsVisible);
+        });
         _playerPane = new FrameLayout(this);
         _playerPane.SetBackgroundColor(Color.Black);
         _videoViewport = new FrameLayout(this);
@@ -196,6 +336,10 @@ public sealed partial class MainActivity
         _playingTitle.Ellipsize = TextUtils.TruncateAt.Middle;
         _playingTitle.Gravity = GravityFlags.Center;
         header.AddView(_playingTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        _rotateButton = PlayerButton(PlayerSymbol.Rotate, "切换横竖屏并锁定", RotatePlayerOrientation);
+        _orientationLockButton = PlayerButton(PlayerSymbol.Unlock, "锁定当前屏幕方向", ToggleOrientationLock);
+        header.AddView(_rotateButton);
+        header.AddView(_orientationLockButton);
         header.AddView(PlayerButton(PlayerSymbol.More, "更多播放选项", ShowPlaybackOptions));
         _playerPane.AddView(header, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Top));
 
@@ -225,18 +369,25 @@ public sealed partial class MainActivity
             ApplyPendingSeek();
             _dragging = false; SetControls(true);
         };
-        bottom.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(26)));
+        bottom.AddView(_seek, new LinearLayout.LayoutParams(-1, Dp(36)));
         var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         row.SetGravity(GravityFlags.Center);
-        _previous = PlayerButton(PlayerSymbol.Previous, "上一项", () => PlayAdjacent(-1));
-        _next = PlayerButton(PlayerSymbol.Next, "下一项", () => PlayAdjacent(1));
+        _previous = PlayerButton(PlayerSymbol.Previous, "上一项", () => { PlayAdjacent(-1); SetControls(true); });
+        _next = PlayerButton(PlayerSymbol.Next, "下一项", () => { PlayAdjacent(1); SetControls(true); });
         _playToggle = PlayerButton(PlayerSymbol.Play, "播放或暂停", () => { TogglePlayback(); SetControls(true); });
         var ring = Surface(Color.Transparent, 24); ring.SetStroke(Dp(2), Color.White);
         _playToggle.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Argb(90,255,255,255)), ring, null);
-        row.AddView(_previous); row.AddView(StepButton(-15)); row.AddView(_playToggle); row.AddView(StepButton(15)); row.AddView(_next);
+        _stepBackButton = StepButton(-1);
+        _stepForwardButton = StepButton(1);
+        _speedButton = Button("1×", () => { SetControls(true); ShowSpeedPicker(); });
+        _speedButton.SetTextColor(Color.White);
+        _speedButton.SetPadding(Dp(6), 0, Dp(6), 0);
+        _speedButton.LayoutParameters = new LinearLayout.LayoutParams(Dp(48), Dp(48));
+        row.AddView(_previous); row.AddView(_stepBackButton); row.AddView(_playToggle); row.AddView(_stepForwardButton); row.AddView(_next); row.AddView(_speedButton);
         bottom.AddView(row);
         _playerPane.AddView(bottom, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
         _playerControls = [header, bottom];
+        UpdatePlayerQuickControls();
 
         _seekHint = Label("", 18, Color.White);
         _seekHint.Background = Surface(Color.Argb(180, 18, 18, 18), 10);
@@ -258,7 +409,7 @@ public sealed partial class MainActivity
     private void SetControls(bool visible)
     {
         _controlsVisible = visible;
-        _hideAt = SystemClock.UptimeMillis() + 3000;
+        _hideAt = SystemClock.UptimeMillis() + ControlHideTimeoutMs;
         foreach (var control in _playerControls)
             control.Visibility = visible && _playerExpanded ? ViewStates.Visible : ViewStates.Gone;
     }
@@ -271,14 +422,10 @@ public sealed partial class MainActivity
         {
             int volume = PreviewLevel(false);
             if (volume != _lastVolumePercent && !_vertical && !_horizontal && !_rateBeforeHold.HasValue)
+                ShowTransientHint($"音量 {volume}%", 1200);
+            else if (_hintUntil > 0 && SystemClock.UptimeMillis() >= _hintUntil && !_vertical && !_horizontal && !_rateBeforeHold.HasValue)
             {
-                _seekHint.Text = $"音量 {volume}%";
-                _seekHint.Visibility = ViewStates.Visible;
-                _volumeHintUntil = SystemClock.UptimeMillis() + 1200;
-            }
-            else if (_volumeHintUntil > 0 && SystemClock.UptimeMillis() >= _volumeHintUntil)
-            {
-                _volumeHintUntil = 0;
+                _hintUntil = 0;
                 _seekHint.Visibility = ViewStates.Gone;
             }
             _lastVolumePercent = volume;
@@ -323,7 +470,7 @@ public sealed partial class MainActivity
         switch (motion.ActionMasked)
         {
             case MotionEventActions.Down:
-                CancelScrub(); _touchX = motion.GetX(); _touchY = motion.GetY();
+                CancelScrub(clearTap: false); _touchX = motion.GetX(); _touchY = motion.GetY();
                 _handler.PostDelayed(_startHold, ViewConfiguration.LongPressTimeout);
                 _swipeStart = _restartTarget ?? (AtEnd ? MediaLength : Math.Max(0, _playback?.Player.Time ?? 0));
                 break;
@@ -332,6 +479,7 @@ public sealed partial class MainActivity
                 if (!_horizontal && !_vertical && Math.Max(Math.Abs(dx), Math.Abs(dy)) > ViewConfiguration.Get(this)!.ScaledTouchSlop)
                 {
                     _handler.RemoveCallbacks(_startHold);
+                    ClearPendingSingleTap();
                     _horizontal = Math.Abs(dx) > Math.Abs(dy);
                     _vertical = !_horizontal;
                     if (_vertical)
@@ -344,14 +492,18 @@ public sealed partial class MainActivity
                 {
                     int target = _levelAtTouch - (int)Math.Round(125f * dy / Math.Max(1, view.Height));
                     int level = SetPreviewLevel(_adjustBrightness, target);
+                    _hintUntil = 0;
                     _seekHint.Text = $"{(_adjustBrightness ? "亮度" : "音量")} {level}%";
                     _seekHint.Visibility = ViewStates.Visible;
                 }
                 else if (_horizontal && CanSeek)
                 {
                     _dragging = true;
+                    _hintUntil = 0;
                     long target = SwipeTime(dx, view.Width);
-                    _seekHint.Text = $"{Format(target)} / {Format(MediaLength)}";
+                    long deltaSec = (long)Math.Round((target - _swipeStart) / 1000d);
+                    string deltaText = deltaSec > 0 ? $" (+{deltaSec}s)" : deltaSec < 0 ? $" ({deltaSec}s)" : "";
+                    _seekHint.Text = $"{Format(target)}{deltaText} / {Format(MediaLength)}";
                     _seekHint.Visibility = ViewStates.Visible;
                     _elapsed.Text = Format(target);
                     _seek.Progress = (int)(1000d * target / MediaLength);
@@ -362,11 +514,22 @@ public sealed partial class MainActivity
                 {
                     SeekTo(SwipeTime(dx, view.Width));
                     SetControls(true);
+                    CancelScrub();
                 }
                 else if (_vertical && !_adjustBrightness)
+                {
                     AdjustMediaVolume(Android.Media.Adjust.Same, Android.Media.VolumeNotificationFlags.ShowUi);
-                else if (!_rateBeforeHold.HasValue && !_horizontal && !_vertical) view.PerformClick();
-                CancelScrub();
+                    CancelScrub();
+                }
+                else if (!_rateBeforeHold.HasValue && !_horizontal && !_vertical)
+                {
+                    CancelScrub(clearTap: false);
+                    HandleVideoTap(view, motion.GetX(), motion.GetY());
+                }
+                else
+                {
+                    CancelScrub();
+                }
                 break;
             case MotionEventActions.PointerDown:
             case MotionEventActions.Cancel:
@@ -382,17 +545,63 @@ public sealed partial class MainActivity
         return Math.Clamp(_swipeStart + (long)(dx * window / Math.Max(1, width)), 0, Math.Max(0, length - 1));
     }
 
-    private void CancelScrub()
+    private void ClearPendingSingleTap()
+    {
+        if (_singleTapRunnable is not null) _handler.RemoveCallbacks(_singleTapRunnable);
+        _singleTapPending = false;
+    }
+
+    private void HandleVideoTap(View view, float x, float y)
+    {
+        long now = SystemClock.UptimeMillis();
+        int slop = ViewConfiguration.Get(this)!.ScaledDoubleTapSlop;
+        float tapDx = x - _lastTapX, tapDy = y - _lastTapY;
+        if (_singleTapPending && (now - _lastTapTime) <= DoubleTapWindowMs
+            && (tapDx * tapDx + tapDy * tapDy) <= (float)slop * slop)
+        {
+            ClearPendingSingleTap();
+            float ratio = x / Math.Max(1f, view.Width);
+            if (ratio < 1f / 3f)
+            {
+                SeekBy(-_preferences.SeekSeconds);
+                ShowTransientHint($"后退 {_preferences.SeekSeconds} 秒", 1000);
+            }
+            else if (ratio > 2f / 3f)
+            {
+                SeekBy(_preferences.SeekSeconds);
+                ShowTransientHint($"快进 {_preferences.SeekSeconds} 秒", 1000);
+            }
+            else
+            {
+                bool wasPlaying = _playback?.Player.IsPlaying == true;
+                TogglePlayback();
+                ShowTransientHint(wasPlaying ? "已暂停" : "播放", 900);
+            }
+            return;
+        }
+        _lastTapTime = now;
+        _lastTapX = x;
+        _lastTapY = y;
+        _singleTapPending = true;
+        _handler.RemoveCallbacks(_singleTapRunnable);
+        _handler.PostDelayed(_singleTapRunnable, DoubleTapWindowMs);
+    }
+
+    private void CancelScrub(bool clearTap = true)
     {
         _handler.RemoveCallbacks(_startHold);
+        if (clearTap) ClearPendingSingleTap();
         if (_rateBeforeHold is { } previous)
         {
             _playback?.Player.SetRate(previous);
             _rateBeforeHold = null;
         }
-        _volumeHintUntil = 0;
         _horizontal = _vertical = _dragging = false;
-        _seekHint.Visibility = ViewStates.Gone;
+        if (_hintUntil <= SystemClock.UptimeMillis())
+        {
+            _hintUntil = 0;
+            _seekHint.Visibility = ViewStates.Gone;
+        }
     }
 
     private int PreviewLevel(bool brightness)
@@ -503,17 +712,14 @@ public sealed partial class MainActivity
     private void ShowPlaybackOptions()
     {
         string[] items = [$"播放倍速  ·  {_preferences.Rate:0.##}×", $"跳转间隔  ·  {_preferences.SeekSeconds} 秒",
+            $"屏幕方向  ·  {OrientationModeLabel(_preferences.OrientationLock)}",
             $"后退 {_preferences.SeekSeconds} 秒", $"快进 {_preferences.SeekSeconds} 秒", "停止播放", "音量与亮度"];
         new AlertDialog.Builder(this)!.SetItems(items, (_, e) =>
         {
             switch (e.Which)
             {
                 case 0:
-                    new AlertDialog.Builder(this)!.SetTitle("播放倍速")!.SetItems(PlaybackPreferences.Rates.Select(x => $"{x:0.##}×").ToArray(), (_, choice) =>
-                    {
-                        float rate = PlaybackPreferences.Rates[choice.Which];
-                        if (_playback?.SetRate(rate) == true) { _preferences = _preferences with { Rate = rate }; _preferences.Save(SettingsPath); }
-                    })!.ShowSecure();
+                    ShowSpeedPicker();
                     break;
                 case 1:
                     new AlertDialog.Builder(this)!.SetTitle("跳转间隔")!.SetItems(PlaybackPreferences.SeekSteps.Select(x => $"{x} 秒").ToArray(), (_, choice) =>
@@ -521,12 +727,27 @@ public sealed partial class MainActivity
                         _preferences = _preferences with { SeekSeconds = PlaybackPreferences.SeekSteps[choice.Which] };
                         if (_playback is not null) _playback.Preferences = _preferences;
                         _preferences.Save(SettingsPath);
+                        UpdatePlayerQuickControls();
+                        ShowTransientHint($"跳转间隔 {_preferences.SeekSeconds} 秒", 1000);
+                        SetControls(true);
                     })!.ShowSecure();
                     break;
-                case 2: SeekTo(_preferences.SeekTarget(AtEnd ? MediaLength : _playback!.Player.Time, MediaLength, -1)); break;
-                case 3: _playback?.Skip(1); break;
-                case 4: _ = Stop(); break;
-                case 5: ShowPreviewLevels(); break;
+                case 2:
+                    new AlertDialog.Builder(this)!.SetTitle("屏幕方向")!.SetItems(["自动旋转", "锁定横屏", "锁定竖屏"], (_, choice) =>
+                    {
+                        string mode = choice.Which switch
+                        {
+                            1 => PlaybackPreferences.OrientationLandscape,
+                            2 => PlaybackPreferences.OrientationPortrait,
+                            _ => PlaybackPreferences.OrientationAuto
+                        };
+                        SetOrientationMode(mode, $"屏幕方向：{OrientationModeLabel(mode)}");
+                    })!.ShowSecure();
+                    break;
+                case 3: SeekTo(_preferences.SeekTarget(AtEnd ? MediaLength : _playback!.Player.Time, MediaLength, -1)); break;
+                case 4: _playback?.Skip(1); break;
+                case 5: _ = Stop(); break;
+                case 6: ShowPreviewLevels(); break;
             }
         })!.ShowSecure();
     }

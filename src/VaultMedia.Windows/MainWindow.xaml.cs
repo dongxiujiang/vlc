@@ -27,7 +27,8 @@ public partial class MainWindow : Window
     private char[] _password = []; private CancellationTokenSource _previewCts = new(); private CancellationTokenSource? _operation;
     private readonly HashSet<MediaRow> _visible = []; private bool _dragging, _closing, _ready, _fullScreen, _allowClose;
     private readonly List<Task> _pending = []; private int _generation;
-    private bool _wasPlaying;
+    private bool _wasPlaying, _muted;
+    private int _volumeBeforeMute = 100;
     private MediaRow? _currentRow;
     private bool _listBeforeFullScreen;
     private WindowState _windowBeforeFullScreen;
@@ -295,9 +296,52 @@ public partial class MainWindow : Window
     private void VolumeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         int volume = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
+        if (volume > 0) _muted = false;
         if (_playback is not null) _playback.Player.Volume = volume;
         if (_ready) _preferences = _preferences with { Volume = volume };
     }
+    private void AdjustVolumeBy(int delta)
+    {
+        int next = Math.Clamp((int)Math.Round(Volume.Value) + delta, 0, 100);
+        _muted = next == 0;
+        Volume.Value = next;
+        SavePreferences();
+        Status.Text = _muted ? "已静音（音量 0%）" : $"音量 {next}%";
+    }
+    private void ToggleMute()
+    {
+        if (_muted || (int)Math.Round(Volume.Value) == 0)
+        {
+            int restored = _volumeBeforeMute > 0 ? _volumeBeforeMute : 50;
+            _muted = false;
+            Volume.Value = restored;
+            SavePreferences();
+            Status.Text = $"已取消静音（音量 {restored}%）";
+        }
+        else
+        {
+            _volumeBeforeMute = Math.Max(1, (int)Math.Round(Volume.Value));
+            _muted = true;
+            Volume.Value = 0;
+            SavePreferences();
+            Status.Text = "已静音";
+        }
+    }
+    private void StepSpeed(int delta)
+    {
+        var rates = PlaybackPreferences.Rates;
+        int current = Array.IndexOf(rates, _preferences.Rate);
+        if (current < 0) current = Array.IndexOf(rates, 1f);
+        int next = Math.Clamp(current + delta, 0, rates.Length - 1);
+        if (next == current) return;
+        Speed.SelectedItem = rates[next];
+        Status.Text = $"播放倍速 {rates[next]:0.##}×";
+    }
+    private void VolumeUpClick(object sender, RoutedEventArgs e) => AdjustVolumeBy(5);
+    private void VolumeDownClick(object sender, RoutedEventArgs e) => AdjustVolumeBy(-5);
+    private void MuteClick(object sender, RoutedEventArgs e) => ToggleMute();
+    private void SpeedDownClick(object sender, RoutedEventArgs e) => StepSpeed(-1);
+    private void SpeedUpClick(object sender, RoutedEventArgs e) => StepSpeed(1);
     private void VolumeCommit(object sender, MouseButtonEventArgs e)
     {
         if (_ready) SavePreferences();
@@ -425,6 +469,11 @@ public partial class MainWindow : Window
         if (e.Key == Key.Enter && MediaList.IsKeyboardFocusWithin && MediaList.SelectedItem is MediaRow row) { e.Handled = true; _ = PlayRow(row); return; }
         if (e.Key == Key.Left) { _playback?.Skip(-1); e.Handled = true; }
         if (e.Key == Key.Right) { _playback?.Skip(1); e.Handled = true; }
+        if (e.Key == Key.Up && !MediaList.IsKeyboardFocusWithin) { AdjustVolumeBy(5); e.Handled = true; }
+        if (e.Key == Key.Down && !MediaList.IsKeyboardFocusWithin) { AdjustVolumeBy(-5); e.Handled = true; }
+        if (e.Key == Key.M) { ToggleMute(); e.Handled = true; }
+        if (e.Key == Key.OemOpenBrackets) { StepSpeed(-1); e.Handled = true; }
+        if (e.Key == Key.OemCloseBrackets) { StepSpeed(1); e.Handled = true; }
         if (e.Key == Key.Space && Keyboard.FocusedElement is not Button) { _playback?.Pause(); e.Handled = true; }
     }
     private async void FilesDropped(object sender, DragEventArgs e)

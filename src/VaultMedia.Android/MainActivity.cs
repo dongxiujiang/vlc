@@ -234,7 +234,8 @@ public sealed partial class MainActivity : Activity
         CurrentFocus?.ClearFocus();
         _lastVolumePercent = PreviewLevel(false);
         _playerExpanded = true;
-        RequestedOrientation = ScreenOrientation.FullSensor;
+        ApplyPlayerOrientation();
+        UpdatePlayerQuickControls();
         SetControls(true);
         UpdatePresentation();
     }

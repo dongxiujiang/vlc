@@ -14,3 +14,7 @@ deploy/downloads/
 *.keystore
 *.jks
 .env
+
+/Local-Session/
+/VaultMedia-Source/
+/继续本地会话.cmd

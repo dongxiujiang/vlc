@@ -4,7 +4,7 @@
     <DockPanel x:Name="MenuBar" Background="#FAFAFA" LastChildFill="False">
       <Menu Background="Transparent" Padding="5,2" DockPanel.Dock="Left">
         <MenuItem Header="媒体(_M)"><MenuItem Header="打开加密文件…" Click="OpenClick"/><MenuItem x:Name="FolderButton" Header="打开文件夹…" Click="FolderClick"/><MenuItem x:Name="RecentEncryptionMenu" Header="最近加密路径"/><Separator/><MenuItem x:Name="ImportButton" Header="多选导入并加密…" Click="ImportClick"/></MenuItem>
-        <MenuItem Header="播放(_P)"><MenuItem Header="播放 / 暂停" InputGestureText="空格" Click="PauseClick"/><MenuItem Header="停止" Click="StopClick"/><Separator/><MenuItem Header="后退" InputGestureText="←" Click="BackClick"/><MenuItem Header="快进" InputGestureText="→" Click="ForwardClick"/></MenuItem>
+        <MenuItem Header="播放(_P)"><MenuItem Header="播放 / 暂停" InputGestureText="空格" Click="PauseClick"/><MenuItem Header="停止" Click="StopClick"/><Separator/><MenuItem Header="后退" InputGestureText="←" Click="BackClick"/><MenuItem Header="快进" InputGestureText="→" Click="ForwardClick"/><Separator/><MenuItem Header="增大音量" InputGestureText="↑" Click="VolumeUpClick"/><MenuItem Header="减小音量" InputGestureText="↓" Click="VolumeDownClick"/><MenuItem Header="静音 / 取消静音" InputGestureText="M" Click="MuteClick"/><Separator/><MenuItem Header="减速" InputGestureText="[" Click="SpeedDownClick"/><MenuItem Header="加速" InputGestureText="]" Click="SpeedUpClick"/></MenuItem>
         <MenuItem Header="视图(_V)"><MenuItem Header="显示 / 隐藏媒体列表" Click="ToggleListClick"/><MenuItem Header="全屏" InputGestureText="F11" Click="FullScreenClick"/></MenuItem>
       </Menu><TextBlock DockPanel.Dock="Right" Text="VaultMedia" Foreground="#8B8D91" Margin="12,5"/>
     </DockPanel>

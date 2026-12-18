@@ -4,11 +4,14 @@ namespace VaultMedia.Library;
 public sealed record PlaybackPreferences
 {
     public const int MaxRecentEncryptionFolders = 10;
+    public const string OrientationAuto = "auto", OrientationPortrait = "portrait", OrientationLandscape = "landscape";
+    public static readonly string[] OrientationModes = [OrientationAuto, OrientationPortrait, OrientationLandscape];
     public static readonly float[] Rates = [.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f];
     public static readonly int[] SeekSteps = [5, 10, 15];
     public float Rate { get; init; } = 1f;
     public int SeekSeconds { get; init; } = 10;
     public int Volume { get; init; } = 100;
+    public string OrientationLock { get; init; } = OrientationAuto;
     public bool RecursiveFolders { get; init; } = true;
     public bool ChoseEncryptionDestination { get; init; }
     public bool? BrowseCiphertext { get; init; }
@@ -22,8 +25,18 @@ public sealed record PlaybackPreferences
         Rate = Rates.Contains(Rate) ? Rate : 1f,
         SeekSeconds = SeekSteps.Contains(SeekSeconds) ? SeekSeconds : 10,
         Volume = Math.Clamp(Volume, 0, 100),
+        OrientationLock = NormalizeOrientation(OrientationLock),
         RecentEncryptionFolders = NormalizeRecent(RecentEncryptionFolders, StringComparison.OrdinalIgnoreCase)
     };
+
+    public static string NormalizeOrientation(string? mode)
+    {
+        if (string.IsNullOrWhiteSpace(mode)) return OrientationAuto;
+        var trimmed = mode.Trim();
+        if (string.Equals(trimmed, OrientationPortrait, StringComparison.OrdinalIgnoreCase)) return OrientationPortrait;
+        if (string.Equals(trimmed, OrientationLandscape, StringComparison.OrdinalIgnoreCase)) return OrientationLandscape;
+        return OrientationAuto;
+    }
 
     public PlaybackPreferences RememberEncryptionFolder(string? folder, StringComparison comparison = StringComparison.OrdinalIgnoreCase)
     {
@@ -84,6 +97,7 @@ public sealed record PlaybackPreferences
         return Rate.Equals(other.Rate)
             && SeekSeconds == other.SeekSeconds
             && Volume == other.Volume
+            && string.Equals(OrientationLock, other.OrientationLock, StringComparison.Ordinal)
             && RecursiveFolders == other.RecursiveFolders
             && ChoseEncryptionDestination == other.ChoseEncryptionDestination
             && BrowseCiphertext == other.BrowseCiphertext
@@ -99,6 +113,7 @@ public sealed record PlaybackPreferences
         hash.Add(Rate);
         hash.Add(SeekSeconds);
         hash.Add(Volume);
+        hash.Add(OrientationLock, StringComparer.Ordinal);
         hash.Add(RecursiveFolders);
         hash.Add(ChoseEncryptionDestination);
         hash.Add(BrowseCiphertext);
